@@ -15,22 +15,34 @@ android {
         applicationId = "com.linuxacme.voiletpan"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-    val hasReleaseSigning = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
+    val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val hasEnvSigning = !envKeystorePath.isNullOrBlank() && file(envKeystorePath).exists()
+    val defaultKeystore = file("keystore/voilet-pan-default.jks")
 
     signingConfigs {
-        if (hasReleaseSigning) {
-            create("release") {
-                storeFile = file(keystorePath!!)
+        create("fixed") {
+            storeFile = defaultKeystore
+            storePassword = "voiletpan2026"
+            keyAlias = "voiletpan"
+            keyPassword = "voiletpan2026"
+        }
+        create("release") {
+            if (hasEnvSigning) {
+                storeFile = file(envKeystorePath!!)
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+            } else {
+                storeFile = defaultKeystore
+                storePassword = "voiletpan2026"
+                keyAlias = "voiletpan"
+                keyPassword = "voiletpan2026"
             }
         }
     }
@@ -43,15 +55,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("fixed")
         }
     }
 

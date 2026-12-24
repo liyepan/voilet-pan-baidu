@@ -161,7 +161,7 @@ jobs:
           set -euo pipefail
           SIGN_NOTE="Release APK signed with release keystore."
           if [[ "${HAS_SIGNING}" != "true" ]]; then
-            SIGN_NOTE="KEYSTORE_BASE64 not configured; Release APK fell back to debug signing for immediate installation."
+            SIGN_NOTE="Signed with repository fixed release keystore (consistent signature across updates; configure KEYSTORE_BASE64 secret to use a private keystore)."
           fi
 
           NOTES_FILE="${RUNNER_TEMP}/release_notes.md"

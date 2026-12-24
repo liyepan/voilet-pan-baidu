@@ -9,6 +9,7 @@
 .externalNativeBuild
 .cxx
 *.jks
+!app/keystore/voilet-pan-default.jks
 *.keystore
 *.apk
 *.aab

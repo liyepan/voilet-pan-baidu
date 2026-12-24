@@ -16,7 +16,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -73,6 +77,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
     var showUaDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
 
     Scaffold(
         topBar = {
@@ -164,6 +169,23 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val cookieStr = creds.cookieHeader()
+                            if (cookieStr.isNotBlank()) {
+                                clipboardManager.setText(AnnotatedString(cookieStr))
+                                viewModel.emitMessage("已复制登录凭证（BDUSS/STOKEN），重装后可直接粘贴登录，无需验证码")
+                            } else {
+                                viewModel.emitMessage("当前无可用登录凭证")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text("复制登录凭证（免验证码恢复）")
                     }
                 }
             }
