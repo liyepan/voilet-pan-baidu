@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist double-layered cloud silhouette inside 66dp safe zone (21..87) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M35.5,64.5h36.5c5.8,0 10.5,-4.7 10.5,-10.5 0,-5.35 -4.0,-9.77 -9.18,-10.41C71.55,36.6 65.25,31.5 57.7,31.5c-6.3,0 -11.75,3.62 -14.32,8.88 -1.2,-0.56 -2.54,-0.88 -3.96,-0.88 -4.85,0 -8.82,3.72 -9.23,8.46C26.75,49.42 24.5,52.8 24.5,56.75c0,4.3 3.5,7.75 7.8,7.75h3.2z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37.5,71.5h34.5c6.35,0 11.5,-5.15 11.5,-11.5 0,-5.88 -4.42,-10.72 -10.12,-11.41C71.38,41.68 65.05,36.6 57.5,36.6c-6.65,0 -12.38,3.95 -14.95,9.62 -0.95,-0.28 -1.96,-0.42 -3.0,-0.42 -5.8,0 -10.5,4.7 -10.5,10.5 0,0.45 0.03,0.9 0.09,1.33C26.45,59.1 24.5,61.95 24.5,65.25c0,3.45 2.8,6.25 6.25,6.25h6.75z" />
+</vector>
