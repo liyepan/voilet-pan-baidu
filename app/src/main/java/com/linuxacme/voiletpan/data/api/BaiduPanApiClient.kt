@@ -1,0 +1,534 @@
+package com.linuxacme.voiletpan.data.api
+
+import com.linuxacme.voiletpan.data.auth.LocateSign
+import com.linuxacme.voiletpan.data.model.AppSettings
+import com.linuxacme.voiletpan.data.model.BaiduAuthCredentials
+import com.linuxacme.voiletpan.data.model.CreateFileResponse
+import com.linuxacme.voiletpan.data.model.FileItem
+import com.linuxacme.voiletpan.data.model.FileListResponse
+import com.linuxacme.voiletpan.data.model.PrecreateResponse
+import com.linuxacme.voiletpan.data.model.QuotaInfo
+import com.linuxacme.voiletpan.data.model.SortField
+import com.linuxacme.voiletpan.data.model.UploadChunkResponse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class BaiduPanApiClient {
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
+    }
+
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    val downloadClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private fun executeJson(request: Request): String {
+        httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("HTTP ${response.code}: ${body.take(200)}")
+            }
+            return body
+        }
+    }
+
+    /**
+     * Verifies BDUSS/STOKEN via /api/loginStatus & /api/gettemplatevariable & /rest/2.0/membership/user/info
+     * and enriches credentials with uid, username, avatarUrl, bdstoken, and vipType.
+     */
+    suspend fun verifyAndFetchAccount(
+        creds: BaiduAuthCredentials,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): BaiduAuthCredentials = withContext(Dispatchers.IO) {
+        val cookie = creds.cookieHeader()
+        val loginUrl = "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id=250528&web=1"
+        val loginReq = Request.Builder()
+            .url(loginUrl)
+            .header("Cookie", cookie)
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+
+        val loginBody = executeJson(loginReq)
+        val loginRoot = json.parseToJsonElement(loginBody).jsonObject
+        val errno = loginRoot["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) {
+            throw IOException("登录凭证无效或已过期 (errno=$errno)")
+        }
+
+        val loginInfo = loginRoot["login_info"]?.jsonObject
+        val uid = loginInfo?.get("uk")?.jsonPrimitive?.longOrNull
+            ?: loginInfo?.get("uid")?.jsonPrimitive?.longOrNull
+            ?: creds.uid
+        val username = loginInfo?.get("username")?.jsonPrimitive?.content
+            ?: loginInfo?.get("display_name")?.jsonPrimitive?.content
+            ?: creds.username
+        val avatar = loginInfo?.get("photo")?.jsonPrimitive?.content ?: creds.avatarUrl
+        var bdstoken = loginInfo?.get("bdstoken")?.jsonPrimitive?.content.orEmpty()
+
+        if (bdstoken.isBlank()) {
+            bdstoken = runCatching { fetchBdsToken(creds, webUa) }.getOrDefault(creds.bdstoken)
+        }
+
+        val vipType = runCatching { fetchVipType(creds, webUa) }.getOrDefault(creds.vipType)
+
+        creds.copy(
+            uid = uid,
+            username = username.ifBlank { "百度网盘用户" },
+            avatarUrl = avatar,
+            bdstoken = bdstoken,
+            vipType = vipType
+        )
+    }
+
+    private fun fetchBdsToken(creds: BaiduAuthCredentials, webUa: String): String {
+        val url = "https://pan.baidu.com/api/gettemplatevariable".toHttpUrl().newBuilder()
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .addQueryParameter("fields", """["bdstoken"]""")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        return root["result"]?.jsonObject?.get("bdstoken")?.jsonPrimitive?.content.orEmpty()
+    }
+
+    private fun fetchVipType(creds: BaiduAuthCredentials, webUa: String): Int {
+        val url = "https://pan.baidu.com/rest/2.0/membership/user/info?clienttype=0&app_id=250528&web=1"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .get()
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val productInfos = root["product_infos"] as? JsonArray
+        var vipLevel = 0
+        productInfos?.forEach { elem ->
+            val obj = elem as? JsonObject ?: return@forEach
+            val cluster = obj["cluster"]?.jsonPrimitive?.content.orEmpty()
+            val curTime = root["currenttime"]?.jsonPrimitive?.longOrNull ?: 0L
+            val endTime = obj["end_time"]?.jsonPrimitive?.longOrNull ?: 0L
+            if (endTime > curTime) {
+                when {
+                    cluster.contains("svip", ignoreCase = true) -> vipLevel = maxOf(vipLevel, 2)
+                    cluster.contains("vip", ignoreCase = true) -> vipLevel = maxOf(vipLevel, 1)
+                }
+            }
+        }
+        return vipLevel
+    }
+
+    suspend fun getQuota(
+        creds: BaiduAuthCredentials,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): QuotaInfo = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/api/quota?checkfree=1&checkexpire=1"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .get()
+            .build()
+        val body = executeJson(req)
+        val quota = json.decodeFromString(QuotaInfo.serializer(), body)
+        if (quota.errno != 0) throw IOException("获取空间配额失败 (errno=${quota.errno})")
+        quota
+    }
+
+    suspend fun listFiles(
+        creds: BaiduAuthCredentials,
+        dir: String,
+        order: SortField = SortField.NAME,
+        desc: Boolean = false,
+        page: Int = 1,
+        num: Int = 200,
+        mobileUa: String = AppSettings.DEFAULT_MOBILE_UA
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/rest/2.0/xpan/file".toHttpUrl().newBuilder()
+            .addQueryParameter("method", "list")
+            .addQueryParameter("order", order.apiValue)
+            .addQueryParameter("desc", if (desc) "1" else "0")
+            .addQueryParameter("showempty", "0")
+            .addQueryParameter("web", "1")
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("num", num.toString())
+            .addQueryParameter("dir", dir)
+            .addQueryParameter("t", System.currentTimeMillis().toString())
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", mobileUa)
+            .get()
+            .build()
+        val body = executeJson(req)
+        val resp = json.decodeFromString(FileListResponse.serializer(), body)
+        if (resp.errno != 0) throw IOException("获取目录失败 (errno=${resp.errno}): ${resp.errmsg}")
+        resp.list
+    }
+
+    suspend fun listCategory(
+        creds: BaiduAuthCredentials,
+        category: Int,
+        order: SortField = SortField.TIME,
+        desc: Boolean = true,
+        page: Int = 1,
+        num: Int = 200,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/api/categorylist".toHttpUrl().newBuilder()
+            .addQueryParameter("category", category.toString())
+            .addQueryParameter("order", order.apiValue)
+            .addQueryParameter("desc", if (desc) "1" else "0")
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("num", num.toString())
+            .addQueryParameter("web", "1")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .get()
+            .build()
+        val body = executeJson(req)
+        val resp = json.decodeFromString(FileListResponse.serializer(), body)
+        if (resp.errno != 0) throw IOException("获取分类文件失败 (errno=${resp.errno})")
+        resp.list
+    }
+
+    suspend fun searchFiles(
+        creds: BaiduAuthCredentials,
+        keyword: String,
+        page: Int = 1,
+        num: Int = 100,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/api/search".toHttpUrl().newBuilder()
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .addQueryParameter("order", "time")
+            .addQueryParameter("desc", "1")
+            .addQueryParameter("num", num.toString())
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("recursion", "1")
+            .addQueryParameter("key", keyword)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .get()
+            .build()
+        val body = executeJson(req)
+        val resp = json.decodeFromString(FileListResponse.serializer(), body)
+        if (resp.errno != 0) throw IOException("搜索失败 (errno=${resp.errno})")
+        resp.list
+    }
+
+    suspend fun createFolder(
+        creds: BaiduAuthCredentials,
+        remotePath: String,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): CreateFileResponse = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/api/create".toHttpUrl().newBuilder()
+            .addQueryParameter("a", "commit")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .addQueryParameter("bdstoken", creds.bdstoken)
+            .build()
+        val form = FormBody.Builder()
+            .add("path", remotePath)
+            .add("isdir", "1")
+            .add("block_list", "[]")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .post(form)
+            .build()
+        val body = executeJson(req)
+        val resp = json.decodeFromString(CreateFileResponse.serializer(), body)
+        if (resp.errno != 0) throw IOException("新建文件夹失败 (errno=${resp.errno}): ${resp.errmsg}")
+        resp
+    }
+
+    private fun postFileManager(
+        creds: BaiduAuthCredentials,
+        opera: String,
+        fileListJson: String,
+        webUa: String
+    ) {
+        val url = "https://pan.baidu.com/api/filemanager".toHttpUrl().newBuilder()
+            .addQueryParameter("opera", opera)
+            .addQueryParameter("async", "2")
+            .addQueryParameter("onnest", "fail")
+            .addQueryParameter("bdstoken", creds.bdstoken)
+            .addQueryParameter("newVerify", "1")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .build()
+        val form = FormBody.Builder()
+            .add("filelist", fileListJson)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .post(form)
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) {
+            throw IOException("文件操作 ($opera) 失败 (errno=$errno)")
+        }
+    }
+
+    suspend fun deleteFiles(
+        creds: BaiduAuthCredentials,
+        paths: List<String>,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ) = withContext(Dispatchers.IO) {
+        val arr = buildJsonArray { paths.forEach { add(JsonPrimitive(it)) } }
+        postFileManager(creds, "delete", arr.toString(), webUa)
+    }
+
+    suspend fun renameFile(
+        creds: BaiduAuthCredentials,
+        path: String,
+        newName: String,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ) = withContext(Dispatchers.IO) {
+        val arr = buildJsonArray {
+            add(buildJsonObject {
+                put("path", path)
+                put("newname", newName)
+            })
+        }
+        postFileManager(creds, "rename", arr.toString(), webUa)
+    }
+
+    suspend fun moveOrCopyFiles(
+        creds: BaiduAuthCredentials,
+        items: List<FileItem>,
+        destDir: String,
+        isCopy: Boolean,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ) = withContext(Dispatchers.IO) {
+        val normalizedDest = if (destDir.endsWith("/") && destDir.length > 1) {
+            destDir.dropLast(1)
+        } else {
+            destDir
+        }
+        val arr = buildJsonArray {
+            items.forEach { item ->
+                add(buildJsonObject {
+                    put("path", item.path)
+                    put("dest", normalizedDest)
+                    put("newname", item.serverFilename)
+                    put("ondup", "newcopy")
+                })
+            }
+        }
+        postFileManager(creds, if (isCopy) "copy" else "move", arr.toString(), webUa)
+    }
+
+    /**
+     * Resolves direct download URLs using Baidu PCS locatedownload + LocateSign (adapted from BaiduPCS-Rust).
+     */
+    suspend fun getLocateDownloadUrls(
+        creds: BaiduAuthCredentials,
+        remotePath: String,
+        mobileUa: String = AppSettings.DEFAULT_MOBILE_UA
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (creds.uid == 0L) throw IOException("用户 UID 未知，请先刷新账号信息或重新登录")
+        val sign = LocateSign.create(uid = creds.uid, bduss = creds.bduss)
+        val urlBuilder = "https://pcs.baidu.com/rest/2.0/pcs/file".toHttpUrl().newBuilder()
+            .addQueryParameter("ant", "1")
+            .addQueryParameter("check_blue", "1")
+            .addQueryParameter("es", "1")
+            .addQueryParameter("esl", "1")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("method", "locatedownload")
+            .addQueryParameter("path", remotePath)
+            .addQueryParameter("ver", "4.0")
+            .addQueryParameter("clienttype", "17")
+            .addQueryParameter("channel", "0")
+            .addQueryParameter("apn_id", "1_0")
+            .addQueryParameter("freeisp", "0")
+            .addQueryParameter("queryfree", "0")
+            .addQueryParameter("use", "0")
+        sign.toQueryParams().forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+
+        val req = Request.Builder()
+            .url(urlBuilder.build())
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", mobileUa)
+            .post(ByteArray(0).toRequestBody(null))
+            .build()
+
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: 0
+        if (errno != 0) {
+            val errmsg = root["errmsg"]?.jsonPrimitive?.content ?: "未知错误"
+            throw IOException("获取下载链接失败 (errno=$errno): $errmsg")
+        }
+        val urls = root["urls"]?.jsonArray?.mapNotNull { elem ->
+            val obj = elem.jsonObject
+            val encrypt = obj["encrypt"]?.jsonPrimitive?.intOrNull ?: 0
+            if (encrypt == 0) obj["url"]?.jsonPrimitive?.content else null
+        }.orEmpty()
+
+        if (urls.isEmpty()) throw IOException("未获取到可用下载链接")
+        urls
+    }
+
+    suspend fun precreate(
+        creds: BaiduAuthCredentials,
+        remotePath: String,
+        fileSize: Long,
+        blockListJson: String,
+        mobileUa: String = AppSettings.DEFAULT_MOBILE_UA
+    ): PrecreateResponse = withContext(Dispatchers.IO) {
+        val form = FormBody.Builder()
+            .add("path", remotePath)
+            .add("size", fileSize.toString())
+            .add("isdir", "0")
+            .add("autoinit", "1")
+            .add("rtype", "1")
+            .add("block_list", blockListJson)
+            .build()
+        val req = Request.Builder()
+            .url("https://pan.baidu.com/api/precreate")
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", mobileUa)
+            .post(form)
+            .build()
+        val body = executeJson(req)
+        val resp = json.decodeFromString(PrecreateResponse.serializer(), body)
+        if (resp.errno != 0) throw IOException("预上传失败 (errno=${resp.errno}): ${resp.errmsg}")
+        resp
+    }
+
+    suspend fun uploadChunk(
+        creds: BaiduAuthCredentials,
+        remotePath: String,
+        uploadId: String,
+        partSeq: Int,
+        data: ByteArray,
+        mobileUa: String = AppSettings.DEFAULT_MOBILE_UA
+    ): UploadChunkResponse = withContext(Dispatchers.IO) {
+        val url = "https://d.pcs.baidu.com/rest/2.0/pcs/superfile2".toHttpUrl().newBuilder()
+            .addQueryParameter("method", "upload")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("type", "tmpfile")
+            .addQueryParameter("path", remotePath)
+            .addQueryParameter("uploadid", uploadId)
+            .addQueryParameter("partseq", partSeq.toString())
+            .build()
+
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                "chunk_$partSeq",
+                data.toRequestBody("application/octet-stream".toMediaType())
+            )
+            .build()
+
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", mobileUa)
+            .post(multipart)
+            .build()
+
+        val body = executeJson(req)
+        val resp = json.decodeFromString(UploadChunkResponse.serializer(), body)
+        if (resp.errorCode != 0) {
+            throw IOException("分片上传失败 (code=${resp.errorCode}): ${resp.errorMsg}")
+        }
+        resp
+    }
+
+    suspend fun createUploadedFile(
+        creds: BaiduAuthCredentials,
+        remotePath: String,
+        fileSize: Long,
+        uploadId: String,
+        blockListJson: String,
+        mobileUa: String = AppSettings.DEFAULT_MOBILE_UA
+    ): CreateFileResponse = withContext(Dispatchers.IO) {
+        val form = FormBody.Builder()
+            .add("path", remotePath)
+            .add("size", fileSize.toString())
+            .add("isdir", "0")
+            .add("uploadid", uploadId)
+            .add("rtype", "1")
+            .add("block_list", blockListJson)
+            .build()
+        val req = Request.Builder()
+            .url("https://pan.baidu.com/api/create")
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", mobileUa)
+            .post(form)
+            .build()
+        val body = executeJson(req)
+        val resp = json.decodeFromString(CreateFileResponse.serializer(), body)
+        if (resp.errno != 0) throw IOException("合并文件失败 (errno=${resp.errno}): ${resp.errmsg}")
+        resp
+    }
+}

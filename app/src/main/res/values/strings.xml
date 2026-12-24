@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">紫罗兰网盘</string>
+    <string name="nav_files">文件</string>
+    <string name="nav_transfers">传输</string>
+    <string name="nav_settings">设置</string>
+    <string name="login_title">登录百度网盘</string>
+    <string name="login_subtitle">基于 Material 3 打造的第三方客户端</string>
+    <string name="login_webview">网页登录（自动提取凭证）</string>
+    <string name="login_cookie">手动输入 BDUSS / Cookie</string>
+    <string name="search_hint">搜索网盘文件…</string>
+</resources>

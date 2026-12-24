@@ -1,0 +1,410 @@
+package com.linuxacme.voiletpan.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import android.webkit.CookieManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.linuxacme.voiletpan.VoiletPanApp
+import com.linuxacme.voiletpan.data.auth.CookieParser
+import com.linuxacme.voiletpan.data.model.AppSettings
+import com.linuxacme.voiletpan.data.model.BaiduAuthCredentials
+import com.linuxacme.voiletpan.data.model.FileCategory
+import com.linuxacme.voiletpan.data.model.FileItem
+import com.linuxacme.voiletpan.data.model.QuotaInfo
+import com.linuxacme.voiletpan.data.model.SortField
+import com.linuxacme.voiletpan.data.model.ThemeMode
+import com.linuxacme.voiletpan.data.model.TransferTask
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ClipboardOperation(
+    val items: List<FileItem>,
+    val isCopy: Boolean
+)
+
+data class FilesUiState(
+    val currentPath: String = "/",
+    val files: List<FileItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val selectedCategory: FileCategory = FileCategory.ALL,
+    val searchQuery: String = "",
+    val isSearchActive: Boolean = false,
+    val selectedPaths: Set<String> = emptySet(),
+    val clipboard: ClipboardOperation? = null
+) {
+    val isMultiSelectMode: Boolean get() = selectedPaths.isNotEmpty()
+    val breadcrumbs: List<Pair<String, String>>
+        get() {
+            val result = mutableListOf("全部文件" to "/")
+            if (currentPath == "/" || currentPath.isBlank()) return result
+            val parts = currentPath.trim('/').split('/').filter { it.isNotBlank() }
+            var acc = ""
+            for (part in parts) {
+                acc += "/$part"
+                result += part to acc
+            }
+            return result
+        }
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as VoiletPanApp
+    private val prefs = app.preferencesRepository
+    private val api = app.apiClient
+    private val transferManager = app.transferManager
+
+    val credentials: StateFlow<BaiduAuthCredentials> = prefs.credentials
+    val settings: StateFlow<AppSettings> = prefs.settingsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = AppSettings()
+    )
+    val transfers: StateFlow<List<TransferTask>> = transferManager.tasks
+
+    private val _quota = MutableStateFlow(QuotaInfo())
+    val quota: StateFlow<QuotaInfo> = _quota.asStateFlow()
+
+    private val _filesState = MutableStateFlow(FilesUiState())
+    val filesState: StateFlow<FilesUiState> = _filesState.asStateFlow()
+
+    private val _isAuthBusy = MutableStateFlow(false)
+    val isAuthBusy: StateFlow<Boolean> = _isAuthBusy.asStateFlow()
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    init {
+        if (credentials.value.isLoggedIn) {
+            refreshAccountAndFiles()
+        }
+    }
+
+    fun emitMessage(msg: String) {
+        _snackbarEvents.tryEmit(msg)
+    }
+
+    fun loginWithCookieString(rawCookie: String, extraStoken: String = "") {
+        val parsed = CookieParser.toCredentials(rawCookie, extraStoken)
+        if (parsed == null) {
+            emitMessage("未能解析出 BDUSS，请检查输入的 Cookie 内容")
+            return
+        }
+        verifyAndSave(parsed)
+    }
+
+    private fun verifyAndSave(initial: BaiduAuthCredentials) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            try {
+                val enriched = api.verifyAndFetchAccount(initial)
+                prefs.saveCredentials(enriched)
+                emitMessage("登录成功：${enriched.username}")
+                refreshQuota()
+                loadDirectory("/")
+            } catch (e: Exception) {
+                emitMessage("登录验证失败：${e.message}")
+            } finally {
+                _isAuthBusy.value = false
+            }
+        }
+    }
+
+    fun logout() {
+        prefs.clearCredentials()
+        runCatching {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        }
+        _quota.value = QuotaInfo()
+        _filesState.value = FilesUiState()
+        emitMessage("已退出登录")
+    }
+
+    fun refreshAccountAndFiles() {
+        viewModelScope.launch {
+            val current = credentials.value
+            if (!current.isLoggedIn) return@launch
+            runCatching {
+                val enriched = api.verifyAndFetchAccount(current)
+                prefs.saveCredentials(enriched)
+            }
+            refreshQuota()
+            refreshCurrentView()
+        }
+    }
+
+    fun refreshQuota() {
+        viewModelScope.launch {
+            val creds = credentials.value
+            if (!creds.isLoggedIn) return@launch
+            runCatching { api.getQuota(creds) }
+                .onSuccess { _quota.value = it }
+        }
+    }
+
+    fun loadDirectory(path: String) {
+        _filesState.update {
+            it.copy(
+                currentPath = path,
+                selectedCategory = FileCategory.ALL,
+                isSearchActive = false,
+                searchQuery = "",
+                selectedPaths = emptySet()
+            )
+        }
+        refreshCurrentView()
+    }
+
+    fun navigateUp(): Boolean {
+        val state = _filesState.value
+        if (state.isMultiSelectMode) {
+            clearSelection()
+            return true
+        }
+        if (state.isSearchActive) {
+            clearSearch()
+            return true
+        }
+        if (state.selectedCategory != FileCategory.ALL) {
+            selectCategory(FileCategory.ALL)
+            return true
+        }
+        if (state.currentPath == "/" || state.currentPath.isBlank()) return false
+        val parent = state.currentPath.substringBeforeLast('/', "").ifBlank { "/" }
+        loadDirectory(parent)
+        return true
+    }
+
+    fun selectCategory(category: FileCategory) {
+        _filesState.update {
+            it.copy(
+                selectedCategory = category,
+                isSearchActive = false,
+                searchQuery = "",
+                selectedPaths = emptySet()
+            )
+        }
+        refreshCurrentView()
+    }
+
+    fun search(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            clearSearch()
+            return
+        }
+        _filesState.update {
+            it.copy(
+                searchQuery = trimmed,
+                isSearchActive = true,
+                selectedPaths = emptySet()
+            )
+        }
+        refreshCurrentView()
+    }
+
+    fun clearSearch() {
+        _filesState.update {
+            it.copy(searchQuery = "", isSearchActive = false, selectedPaths = emptySet())
+        }
+        refreshCurrentView()
+    }
+
+    fun refreshCurrentView() {
+        viewModelScope.launch {
+            val creds = credentials.value
+            if (!creds.isLoggedIn) return@launch
+            val state = _filesState.value
+            val currentSettings = settings.value
+            _filesState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                val items = when {
+                    state.isSearchActive && state.searchQuery.isNotBlank() ->
+                        api.searchFiles(creds, state.searchQuery)
+                    state.selectedCategory != FileCategory.ALL && state.selectedCategory.apiValue != null ->
+                        api.listCategory(
+                            creds = creds,
+                            category = state.selectedCategory.apiValue,
+                            order = currentSettings.sortField,
+                            desc = currentSettings.sortDesc
+                        )
+                    else ->
+                        api.listFiles(
+                            creds = creds,
+                            dir = state.currentPath,
+                            order = currentSettings.sortField,
+                            desc = currentSettings.sortDesc,
+                            mobileUa = currentSettings.customUserAgent
+                        )
+                }
+                _filesState.update { it.copy(files = items, isLoading = false, errorMessage = null) }
+            } catch (e: Exception) {
+                _filesState.update {
+                    it.copy(isLoading = false, errorMessage = e.message ?: "加载文件列表失败")
+                }
+            }
+        }
+    }
+
+    fun toggleSelect(path: String) {
+        _filesState.update { state ->
+            val next = state.selectedPaths.toMutableSet()
+            if (!next.add(path)) next.remove(path)
+            state.copy(selectedPaths = next)
+        }
+    }
+
+    fun selectAll() {
+        _filesState.update { state ->
+            state.copy(selectedPaths = state.files.map { it.path }.toSet())
+        }
+    }
+
+    fun clearSelection() {
+        _filesState.update { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun startMoveOrCopy(items: List<FileItem>, isCopy: Boolean) {
+        if (items.isEmpty()) return
+        _filesState.update {
+            it.copy(
+                clipboard = ClipboardOperation(items = items, isCopy = isCopy),
+                selectedPaths = emptySet()
+            )
+        }
+        emitMessage("请进入目标目录后点击「粘贴到此目录」")
+    }
+
+    fun cancelClipboard() {
+        _filesState.update { it.copy(clipboard = null) }
+    }
+
+    fun pasteClipboardHere() {
+        val op = _filesState.value.clipboard ?: return
+        val destDir = _filesState.value.currentPath
+        viewModelScope.launch {
+            try {
+                api.moveOrCopyFiles(credentials.value, op.items, destDir, op.isCopy)
+                _filesState.update { it.copy(clipboard = null) }
+                emitMessage(if (op.isCopy) "复制成功" else "移动成功")
+                refreshCurrentView()
+            } catch (e: Exception) {
+                emitMessage("操作失败：${e.message}")
+            }
+        }
+    }
+
+    fun createFolder(name: String) {
+        val validationError = CookieParser.validateFilename(name)
+        if (validationError != null) {
+            emitMessage(validationError)
+            return
+        }
+        val base = _filesState.value.currentPath.let { if (it == "/") "" else it.trimEnd('/') }
+        val remotePath = "$base/$name"
+        viewModelScope.launch {
+            try {
+                api.createFolder(credentials.value, remotePath)
+                emitMessage("已创建文件夹：$name")
+                refreshCurrentView()
+            } catch (e: Exception) {
+                emitMessage("新建文件夹失败：${e.message}")
+            }
+        }
+    }
+
+    fun renameFile(item: FileItem, newName: String) {
+        val validationError = CookieParser.validateFilename(newName)
+        if (validationError != null) {
+            emitMessage(validationError)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.renameFile(credentials.value, item.path, newName)
+                emitMessage("重命名成功")
+                refreshCurrentView()
+            } catch (e: Exception) {
+                emitMessage("重命名失败：${e.message}")
+            }
+        }
+    }
+
+    fun deleteItems(items: List<FileItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                api.deleteFiles(credentials.value, items.map { it.path })
+                clearSelection()
+                emitMessage("已删除 ${items.size} 项")
+                refreshCurrentView()
+                refreshQuota()
+            } catch (e: Exception) {
+                emitMessage("删除失败：${e.message}")
+            }
+        }
+    }
+
+    fun downloadItems(items: List<FileItem>) {
+        val filesOnly = items.filterNot { it.isDir }
+        if (filesOnly.isEmpty()) {
+            emitMessage("暂不支持直接下载文件夹，请选择文件")
+            return
+        }
+        filesOnly.forEach { transferManager.enqueueDownload(it) }
+        clearSelection()
+        emitMessage("已添加 ${filesOnly.size} 个下载任务到传输列表")
+    }
+
+    fun uploadUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val targetDir = _filesState.value.currentPath
+        uris.forEach { uri -> transferManager.enqueueUpload(uri, targetDir) }
+        emitMessage("已添加 ${uris.size} 个上传任务到传输列表")
+    }
+
+    fun pauseTransfer(id: String) = transferManager.pauseTask(id)
+    fun resumeTransfer(id: String) = transferManager.resumeTask(id)
+    fun cancelTransfer(id: String) = transferManager.cancelTask(id)
+    fun clearFinishedTransfers() = transferManager.clearFinished()
+
+    fun setDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { prefs.setDynamicColor(enabled) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { prefs.setThemeMode(mode) }
+    }
+
+    fun setDownloadConcurrency(value: Int) {
+        viewModelScope.launch { prefs.setDownloadConcurrency(value) }
+    }
+
+    fun setCustomUserAgent(ua: String) {
+        viewModelScope.launch {
+            prefs.setCustomUserAgent(ua)
+            emitMessage("User-Agent 已保存")
+        }
+    }
+
+    fun toggleGridView() {
+        viewModelScope.launch { prefs.setGridView(!settings.value.isGridView) }
+    }
+
+    fun setSort(field: SortField, desc: Boolean) {
+        viewModelScope.launch {
+            prefs.setSort(field, desc)
+            refreshCurrentView()
+        }
+    }
+}
