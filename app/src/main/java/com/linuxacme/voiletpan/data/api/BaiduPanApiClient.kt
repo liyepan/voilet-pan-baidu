@@ -103,20 +103,28 @@ class BaiduPanApiClient {
         }
 
         val loginInfo = loginRoot["login_info"]?.jsonObject
-        val uid = loginInfo?.get("uk")?.jsonPrimitive?.longOrNull
+        var uid = loginInfo?.get("uk")?.jsonPrimitive?.longOrNull
             ?: loginInfo?.get("uid")?.jsonPrimitive?.longOrNull
             ?: creds.uid
-        val username = loginInfo?.get("username")?.jsonPrimitive?.content
+        var username = loginInfo?.get("username")?.jsonPrimitive?.content
             ?: loginInfo?.get("display_name")?.jsonPrimitive?.content
             ?: creds.username
-        val avatar = loginInfo?.get("photo")?.jsonPrimitive?.content ?: creds.avatarUrl
+        var avatar = loginInfo?.get("photo")?.jsonPrimitive?.content ?: creds.avatarUrl
         var bdstoken = loginInfo?.get("bdstoken")?.jsonPrimitive?.content.orEmpty()
 
         if (bdstoken.isBlank()) {
             bdstoken = runCatching { fetchBdsToken(creds, webUa) }.getOrDefault(creds.bdstoken)
         }
 
-        val vipType = runCatching { fetchVipType(creds, webUa) }.getOrDefault(creds.vipType)
+        val loginVip = com.linuxacme.voiletpan.data.auth.VipInfoParser.parseLoginInfoVip(loginInfo)
+        val xpanUinfo = runCatching { fetchXpanUinfo(creds, webUa) }.getOrNull()
+        if (xpanUinfo != null) {
+            if (uid == 0L && xpanUinfo.uk > 0L) uid = xpanUinfo.uk
+            if (username.isBlank() && xpanUinfo.username.isNotBlank()) username = xpanUinfo.username
+            if (avatar.isBlank() && xpanUinfo.avatarUrl.isNotBlank()) avatar = xpanUinfo.avatarUrl
+        }
+        val membershipVip = runCatching { fetchMembershipVipType(creds, webUa) }.getOrDefault(0)
+        val vipType = maxOf(loginVip, xpanUinfo?.vipType ?: 0, membershipVip)
 
         creds.copy(
             uid = uid,
@@ -146,31 +154,33 @@ class BaiduPanApiClient {
         return root["result"]?.jsonObject?.get("bdstoken")?.jsonPrimitive?.content.orEmpty()
     }
 
-    private fun fetchVipType(creds: BaiduAuthCredentials, webUa: String): Int {
-        val url = "https://pan.baidu.com/rest/2.0/membership/user/info?clienttype=0&app_id=250528&web=1"
+    private fun fetchXpanUinfo(
+        creds: BaiduAuthCredentials,
+        webUa: String
+    ): com.linuxacme.voiletpan.data.auth.XpanUinfoResult {
+        val url = "https://pan.baidu.com/rest/2.0/xpan/nas?method=uinfo&clienttype=0&app_id=250528&web=1"
         val req = Request.Builder()
             .url(url)
             .header("Cookie", creds.cookieHeader())
             .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
             .get()
             .build()
         val body = executeJson(req)
-        val root = json.parseToJsonElement(body).jsonObject
-        val productInfos = root["product_infos"] as? JsonArray
-        var vipLevel = 0
-        productInfos?.forEach { elem ->
-            val obj = elem as? JsonObject ?: return@forEach
-            val cluster = obj["cluster"]?.jsonPrimitive?.content.orEmpty()
-            val curTime = root["currenttime"]?.jsonPrimitive?.longOrNull ?: 0L
-            val endTime = obj["end_time"]?.jsonPrimitive?.longOrNull ?: 0L
-            if (endTime > curTime) {
-                when {
-                    cluster.contains("svip", ignoreCase = true) -> vipLevel = maxOf(vipLevel, 2)
-                    cluster.contains("vip", ignoreCase = true) -> vipLevel = maxOf(vipLevel, 1)
-                }
-            }
-        }
-        return vipLevel
+        return com.linuxacme.voiletpan.data.auth.VipInfoParser.parseXpanUinfo(body)
+    }
+
+    private fun fetchMembershipVipType(creds: BaiduAuthCredentials, webUa: String): Int {
+        val url = "https://pan.baidu.com/rest/2.0/membership/user?method=query&clienttype=0&app_id=250528&web=1"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+        val body = executeJson(req)
+        return com.linuxacme.voiletpan.data.auth.VipInfoParser.parseMembershipQuery(body)
     }
 
     suspend fun getQuota(

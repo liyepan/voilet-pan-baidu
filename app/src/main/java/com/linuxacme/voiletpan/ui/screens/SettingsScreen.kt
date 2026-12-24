@@ -73,6 +73,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
     LaunchedEffect(Unit) {
         viewModel.refreshCacheSize()
+        viewModel.refreshAccountInfo()
     }
 
     var showUaDialog by remember { mutableStateOf(false) }

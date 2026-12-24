@@ -135,6 +135,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitMessage("已退出登录")
     }
 
+    fun refreshAccountInfo() {
+        viewModelScope.launch {
+            val current = credentials.value
+            if (!current.isLoggedIn) return@launch
+            runCatching {
+                val enriched = api.verifyAndFetchAccount(current)
+                prefs.saveCredentials(enriched)
+            }
+            refreshQuota()
+        }
+    }
+
     fun refreshAccountAndFiles() {
         viewModelScope.launch {
             val current = credentials.value
