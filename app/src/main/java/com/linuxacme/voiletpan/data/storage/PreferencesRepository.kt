@@ -56,7 +56,8 @@ class PreferencesRepository(private val context: Context) {
             sortField = runCatching {
                 SortField.valueOf(prefs[KEY_SORT_FIELD] ?: SortField.NAME.name)
             }.getOrDefault(SortField.NAME),
-            sortDesc = prefs[KEY_SORT_DESC] ?: false
+            sortDesc = prefs[KEY_SORT_DESC] ?: false,
+            clipboardAutoCapture = prefs[KEY_CLIPBOARD_AUTO_CAPTURE] ?: true
         )
     }
 
@@ -114,6 +115,10 @@ class PreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_GRID_VIEW] = isGrid }
     }
 
+    suspend fun setClipboardAutoCapture(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_CLIPBOARD_AUTO_CAPTURE] = enabled }
+    }
+
     suspend fun setSort(field: SortField, desc: Boolean) {
         context.settingsDataStore.edit {
             it[KEY_SORT_FIELD] = field.name
@@ -139,5 +144,6 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_GRID_VIEW = booleanPreferencesKey("is_grid_view")
         private val KEY_SORT_FIELD = stringPreferencesKey("sort_field")
         private val KEY_SORT_DESC = booleanPreferencesKey("sort_desc")
+        private val KEY_CLIPBOARD_AUTO_CAPTURE = booleanPreferencesKey("clipboard_auto_capture")
     }
 }

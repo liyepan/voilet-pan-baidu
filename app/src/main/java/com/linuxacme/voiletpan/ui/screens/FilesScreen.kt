@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -173,6 +174,9 @@ fun FilesScreen(viewModel: MainViewModel) {
                         }
                     },
                     actions = {
+                        IconButton(onClick = viewModel::openManualShareSheet) {
+                            Icon(Icons.Rounded.AddLink, contentDescription = "解析分享链接")
+                        }
                         IconButton(onClick = { showSearchBar = !showSearchBar }) {
                             Icon(Icons.Rounded.Search, contentDescription = "搜索")
                         }

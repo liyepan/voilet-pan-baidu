@@ -142,7 +142,8 @@ data class AppSettings(
     val customUserAgent: String = DEFAULT_MOBILE_UA,
     val isGridView: Boolean = false,
     val sortField: SortField = SortField.NAME,
-    val sortDesc: Boolean = false
+    val sortDesc: Boolean = false,
+    val clipboardAutoCapture: Boolean = true
 ) {
     companion object {
         const val DEFAULT_MOBILE_UA =
@@ -182,3 +183,61 @@ data class TransferTask(
     val progress: Float
         get() = if (totalBytes > 0L) (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 }
+
+
+data class ParsedShareLink(
+    val surl: String,
+    val pwd: String = "",
+    val normalizedUrl: String = "https://pan.baidu.com/s/1$surl"
+) {
+    val dedupKey: String get() = "${surl}|${pwd.lowercase()}"
+}
+
+data class ShareListResult(
+    val shareId: String,
+    val uk: String,
+    val title: String,
+    val randsk: String,
+    val files: List<FileItem>
+)
+
+@Serializable
+data class ShareSubscription(
+    val id: String,
+    val surl: String,
+    val shareUrl: String,
+    val pwd: String = "",
+    val title: String = "",
+    val targetPath: String = "/",
+    val knownFsIds: Set<Long> = emptySet(),
+    val enabled: Boolean = true,
+    val lastCheckedAt: Long = 0L,
+    val lastStatus: String = "尚未同步",
+    val totalSavedCount: Int = 0
+)
+
+data class BaiduGroup(
+    val gid: String,
+    val name: String,
+    val avatarUrl: String = "",
+    val memberCount: Int = 0
+)
+
+data class BaiduFriend(
+    val uk: Long,
+    val uname: String,
+    val nickName: String = "",
+    val remark: String = "",
+    val avatarUrl: String = ""
+) {
+    val displayName: String
+        get() = remark.ifBlank { nickName.ifBlank { uname.ifBlank { "用户 $uk" } } }
+}
+
+data class MboxSharedEntry(
+    val msgId: String,
+    val fromUk: Long,
+    val fromName: String = "",
+    val ctime: Long = 0L,
+    val file: FileItem
+)

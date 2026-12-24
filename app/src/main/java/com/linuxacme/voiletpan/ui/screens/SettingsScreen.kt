@@ -235,6 +235,17 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         steps = 4
                     )
                     HorizontalDivider()
+                    ListItem(
+                        headlineContent = { Text("自动捕获剪贴板分享链接") },
+                        supportingContent = { Text("切回应用时自动识别百度网盘分享链接并弹出转存") },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.clipboardAutoCapture,
+                                onCheckedChange = viewModel::setClipboardAutoCapture
+                            )
+                        }
+                    )
+                    HorizontalDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

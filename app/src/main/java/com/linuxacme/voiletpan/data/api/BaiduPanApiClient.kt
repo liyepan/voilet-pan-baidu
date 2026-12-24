@@ -3,6 +3,10 @@ package com.linuxacme.voiletpan.data.api
 import com.linuxacme.voiletpan.data.auth.LocateSign
 import com.linuxacme.voiletpan.data.model.AppSettings
 import com.linuxacme.voiletpan.data.model.BaiduAuthCredentials
+import com.linuxacme.voiletpan.data.model.BaiduFriend
+import com.linuxacme.voiletpan.data.model.BaiduGroup
+import com.linuxacme.voiletpan.data.model.MboxSharedEntry
+import com.linuxacme.voiletpan.data.model.ShareListResult
 import com.linuxacme.voiletpan.data.model.CreateFileResponse
 import com.linuxacme.voiletpan.data.model.FileItem
 import com.linuxacme.voiletpan.data.model.FileListResponse
@@ -661,4 +665,464 @@ class BaiduPanApiClient {
         if (resp.errno != 0) throw IOException("合并文件失败 (errno=${resp.errno}): ${resp.errmsg}")
         resp
     }
+
+    // ========================================================================
+    // Baidu Pan Share Link APIs (access -> verify -> list -> transfer)
+    // ========================================================================
+
+    private fun shareCookieHeader(creds: BaiduAuthCredentials, randsk: String): String {
+        val base = creds.cookieHeader()
+        if (randsk.isBlank()) return base
+        val encoded = URLEncoder.encode(randsk, "UTF-8")
+        return "$base; BDCLND=$encoded; randsk=$encoded"
+    }
+
+    suspend fun resolveShareAndList(
+        creds: BaiduAuthCredentials,
+        surl: String,
+        pwd: String = "",
+        dir: String? = null,
+        existingShareId: String = "",
+        existingUk: String = "",
+        existingRandsk: String = "",
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): ShareListResult = withContext(Dispatchers.IO) {
+        val shortKey = if (surl.startsWith("1")) surl else "1$surl"
+        val cleanSurl = if (surl.startsWith("1") && surl.length > 1) surl.substring(1) else surl
+
+        var shareId = existingShareId
+        var uk = existingUk
+        var randsk = existingRandsk
+
+        // Step 1: If we don't yet have shareId/uk or randsk, access share page & verify pwd if needed
+        if (randsk.isBlank() && pwd.isNotBlank()) {
+            // Try accessing share page first to grab shareid/uk (BaiduPCS-Rust style)
+            runCatching {
+                val pageInfo = fetchSharePageIds(creds, shortKey, webUa)
+                if (shareId.isBlank()) shareId = pageInfo.first
+                if (uk.isBlank()) uk = pageInfo.second
+            }
+            randsk = verifySharePassword(creds, cleanSurl, shareId, uk, pwd, webUa)
+        }
+
+        // Step 2: Call /share/list (root=1 for root, root=0&dir=... for subfolder)
+        val urlBuilder = "https://pan.baidu.com/share/list".toHttpUrl().newBuilder()
+            .addQueryParameter("shorturl", cleanSurl)
+            .addQueryParameter("order", "time")
+            .addQueryParameter("desc", "1")
+            .addQueryParameter("showempty", "0")
+            .addQueryParameter("web", "1")
+            .addQueryParameter("page", "1")
+            .addQueryParameter("num", "200")
+            .addQueryParameter("view_mode", "1")
+            .addQueryParameter("channel", "chunlei")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("bdstoken", creds.bdstoken)
+            .addQueryParameter("clienttype", "0")
+
+        if (dir.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("root", "1")
+        } else {
+            urlBuilder.addQueryParameter("root", "0")
+            urlBuilder.addQueryParameter("dir", dir)
+            if (uk.isNotBlank()) urlBuilder.addQueryParameter("uk", uk)
+            if (shareId.isNotBlank()) urlBuilder.addQueryParameter("shareid", shareId)
+        }
+
+        val req = Request.Builder()
+            .url(urlBuilder.build())
+            .header("Cookie", shareCookieHeader(creds, randsk))
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/s/$shortKey")
+            .get()
+            .build()
+
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) {
+            val msg = when (errno) {
+                -7 -> "该分享已删除或已取消"
+                -9 -> "分享链接已失效或提取码错误"
+                -12 -> "需要提取码或提取码错误"
+                -19, -62, 8001 -> "触发安全验证，请稍后重试"
+                132 -> "账号存在安全风险提示，请先在网页端完成验证"
+                else -> root["errmsg"]?.jsonPrimitive?.content ?: "解析分享失败 (errno=$errno)"
+            }
+            throw IOException(msg)
+        }
+
+        val respUk = root["uk"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: uk
+        val respShareId = root["share_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: root["shareid"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: shareId
+        val title = root["title"]?.jsonPrimitive?.content.orEmpty()
+        val listArr = root["list"]?.jsonArray ?: JsonArray(emptyList())
+        val files = listArr.mapNotNull { elem ->
+            runCatching { json.decodeFromString(FileItem.serializer(), elem.toString()) }.getOrNull()
+        }
+
+        ShareListResult(
+            shareId = respShareId,
+            uk = respUk,
+            title = title.ifBlank { files.firstOrNull()?.serverFilename ?: "分享 $cleanSurl" },
+            randsk = randsk,
+            files = files
+        )
+    }
+
+    private fun fetchSharePageIds(
+        creds: BaiduAuthCredentials,
+        shortKey: String,
+        webUa: String
+    ): Pair<String, String> {
+        val req = Request.Builder()
+            .url("https://pan.baidu.com/s/$shortKey")
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+        val body = executeJson(req)
+        if (body.contains("platform-non-found") || body.contains("error-404") || body.contains(""" "share_page_type":"error" """.trim())) {
+            throw IOException("分享链接不存在或已失效")
+        }
+        val shareId = Regex(""" "shareid"\s*:\s*"?(\d+)"? """.trim()).find(body)?.groupValues?.getOrNull(1).orEmpty()
+        val shareUk = Regex(""" "share_uk"\s*:\s*"?(\d+)"? """.trim()).find(body)?.groupValues?.getOrNull(1)
+            ?: Regex(""" "uk"\s*:\s*"?(\d+)"? """.trim()).find(body)?.groupValues?.getOrNull(1).orEmpty()
+        return shareId to shareUk
+    }
+
+    private fun verifySharePassword(
+        creds: BaiduAuthCredentials,
+        cleanSurl: String,
+        shareId: String,
+        uk: String,
+        pwd: String,
+        webUa: String
+    ): String {
+        val ts = System.currentTimeMillis()
+        val url = if (shareId.isNotBlank() && uk.isNotBlank()) {
+            "https://pan.baidu.com/share/verify?shareid=$shareId&uk=$uk&t=$ts&clienttype=1"
+        } else {
+            "https://pan.baidu.com/share/verify?surl=$cleanSurl&t=$ts&clienttype=0&app_id=250528&web=1"
+        }
+        val form = FormBody.Builder()
+            .add("pwd", pwd)
+            .add("vcode", "")
+            .add("vcode_str", "")
+            .add("bdstoken", creds.bdstoken)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/share/init?surl=$cleanSurl")
+            .post(form)
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) {
+            if (errno == -9 || errno == -12) throw IOException("提取码错误")
+            throw IOException("提取码验证失败 (errno=$errno)")
+        }
+        return root["randsk"]?.jsonPrimitive?.content.orEmpty()
+    }
+
+    suspend fun transferShareFiles(
+        creds: BaiduAuthCredentials,
+        surl: String,
+        shareId: String,
+        uk: String,
+        randsk: String,
+        fsIds: List<Long>,
+        targetPath: String,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ) = withContext(Dispatchers.IO) {
+        if (fsIds.isEmpty()) throw IOException("未选择要保存的文件")
+        val shortKey = if (surl.startsWith("1")) surl else "1$surl"
+        val url = "https://pan.baidu.com/share/transfer".toHttpUrl().newBuilder()
+            .addQueryParameter("shareid", shareId)
+            .addQueryParameter("from", uk)
+            .addQueryParameter("bdstoken", creds.bdstoken)
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("channel", "chunlei")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("web", "1")
+            .addQueryParameter("ondup", "newcopy")
+            .build()
+
+        val fsidListStr = fsIds.joinToString(prefix = "[", postfix = "]")
+        val form = FormBody.Builder()
+            .add("fsidlist", fsidListStr)
+            .add("path", targetPath.ifBlank { "/" })
+            .build()
+
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", shareCookieHeader(creds, randsk))
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/s/$shortKey")
+            .post(form)
+            .build()
+
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0 && errno != 12) {
+            val msg = when (errno) {
+                4 -> "目标目录已存在同名文件"
+                -33 -> "一次保存文件数量超出上限"
+                111 -> "保存权限受限或需要重新验证"
+                else -> root["show_msg"]?.jsonPrimitive?.content
+                    ?: root["errmsg"]?.jsonPrimitive?.content
+                    ?: "转存失败 (errno=$errno)"
+            }
+            throw IOException(msg)
+        }
+    }
+
+    // ========================================================================
+    // Baidu Pan Groups & Friends (mbox) APIs
+    // ========================================================================
+
+    suspend fun listGroups(
+        creds: BaiduAuthCredentials,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): List<BaiduGroup> = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/mbox/group/list?start=0&limit=50&clienttype=0&app_id=250528&web=1"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) throw IOException("获取群组列表失败 (errno=$errno)")
+
+        val records = root["records"] as? JsonArray ?: return@withContext emptyList()
+        records.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val gid = obj["gid"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                ?: obj["uname"]?.jsonPrimitive?.content
+                ?: "群组 $gid"
+            val avatar = obj["avatar"]?.jsonPrimitive?.content
+                ?: (obj["photo_info"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonObject)?.get("avatar_url")?.jsonPrimitive?.content }
+                ?: ""
+            val count = obj["member_count"]?.jsonPrimitive?.intOrNull
+                ?: (obj["photo_info"] as? JsonArray)?.size
+                ?: 0
+            BaiduGroup(gid = gid, name = name, avatarUrl = avatar, memberCount = count)
+        }
+    }
+
+    suspend fun listFriends(
+        creds: BaiduAuthCredentials,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): List<BaiduFriend> = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/mbox/relation/getfollowlist?start=0&limit=100&clienttype=0&app_id=250528&web=1"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) throw IOException("获取好友列表失败 (errno=$errno)")
+
+        val records = root["records"] as? JsonArray ?: return@withContext emptyList()
+        records.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val uk = obj["uk"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            BaiduFriend(
+                uk = uk,
+                uname = obj["uname"]?.jsonPrimitive?.content.orEmpty(),
+                nickName = obj["nick_name"]?.jsonPrimitive?.content.orEmpty(),
+                remark = obj["remark"]?.jsonPrimitive?.content.orEmpty(),
+                avatarUrl = obj["avatar_url"]?.jsonPrimitive?.content.orEmpty()
+            )
+        }
+    }
+
+    suspend fun listGroupShares(
+        creds: BaiduAuthCredentials,
+        gid: String,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): List<MboxSharedEntry> = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/mbox/group/listshare".toHttpUrl().newBuilder()
+            .addQueryParameter("gid", gid)
+            .addQueryParameter("type", "2")
+            .addQueryParameter("limit", "50")
+            .addQueryParameter("desc", "1")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .build()
+        fetchMboxShareEntries(creds, url.toString(), webUa)
+    }
+
+    suspend fun listFriendShares(
+        creds: BaiduAuthCredentials,
+        friendUk: Long,
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): List<MboxSharedEntry> = withContext(Dispatchers.IO) {
+        val url = "https://pan.baidu.com/mbox/msg/listshare".toHttpUrl().newBuilder()
+            .addQueryParameter("type", "1")
+            .addQueryParameter("to_uk", friendUk.toString())
+            .addQueryParameter("limit", "50")
+            .addQueryParameter("desc", "1")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .build()
+        fetchMboxShareEntries(creds, url.toString(), webUa)
+    }
+
+    private fun fetchMboxShareEntries(
+        creds: BaiduAuthCredentials,
+        url: String,
+        webUa: String
+    ): List<MboxSharedEntry> {
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) throw IOException("获取分享文件失败 (errno=$errno)")
+
+        val recordsObj = root["records"] as? JsonObject
+        val msgList = recordsObj?.get("msg_list") as? JsonArray
+            ?: root["records"] as? JsonArray
+            ?: return emptyList()
+
+        val entries = mutableListOf<MboxSharedEntry>()
+        for (elem in msgList) {
+            val msg = elem as? JsonObject ?: continue
+            val msgId = msg["msg_id"]?.jsonPrimitive?.content.orEmpty()
+            val fromUk = msg["uk"]?.jsonPrimitive?.longOrNull
+                ?: msg["from_uk"]?.jsonPrimitive?.longOrNull
+                ?: 0L
+            val fromName = msg["uname"]?.jsonPrimitive?.content
+                ?: msg["nick_name"]?.jsonPrimitive?.content
+                ?: ""
+            val ctime = msg["msg_ctime"]?.jsonPrimitive?.longOrNull
+                ?: msg["ctime"]?.jsonPrimitive?.longOrNull
+                ?: 0L
+            val fileList = msg["file_list"] as? JsonArray ?: continue
+            for (fElem in fileList) {
+                val file = runCatching {
+                    json.decodeFromString(FileItem.serializer(), fElem.toString())
+                }.getOrNull() ?: continue
+                entries += MboxSharedEntry(
+                    msgId = msgId,
+                    fromUk = fromUk,
+                    fromName = fromName,
+                    ctime = ctime,
+                    file = file
+                )
+            }
+        }
+        return entries
+    }
+
+    suspend fun listMboxSubfolder(
+        creds: BaiduAuthCredentials,
+        fromUk: Long,
+        msgId: String,
+        fsId: Long,
+        type: Int,
+        gid: String = "",
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val urlBuilder = "https://pan.baidu.com/mbox/msg/shareinfo".toHttpUrl().newBuilder()
+            .addQueryParameter("from_uk", fromUk.toString())
+            .addQueryParameter("msg_id", msgId)
+            .addQueryParameter("type", type.toString())
+            .addQueryParameter("num", "100")
+            .addQueryParameter("page", "1")
+            .addQueryParameter("fs_id", fsId.toString())
+            .addQueryParameter("limit", "100")
+            .addQueryParameter("desc", "1")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+        if (gid.isNotBlank()) urlBuilder.addQueryParameter("gid", gid)
+
+        val req = Request.Builder()
+            .url(urlBuilder.build())
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .get()
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) throw IOException("打开分享子目录失败 (errno=$errno)")
+
+        val records = root["records"] as? JsonArray ?: return@withContext emptyList()
+        records.mapNotNull { elem ->
+            runCatching { json.decodeFromString(FileItem.serializer(), elem.toString()) }.getOrNull()
+        }
+    }
+
+    suspend fun transferMboxFiles(
+        creds: BaiduAuthCredentials,
+        fromUk: Long,
+        msgId: String,
+        fsIds: List<Long>,
+        targetPath: String,
+        type: Int,
+        gid: String = "",
+        webUa: String = AppSettings.DEFAULT_WEB_UA
+    ) = withContext(Dispatchers.IO) {
+        if (fsIds.isEmpty()) throw IOException("未选择要保存的文件")
+        val url = "https://pan.baidu.com/mbox/msg/transfer".toHttpUrl().newBuilder()
+            .addQueryParameter("bdstoken", creds.bdstoken)
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .build()
+
+        val formBuilder = FormBody.Builder()
+            .add("from_uk", fromUk.toString())
+            .add("msg_id", msgId)
+            .add("path", targetPath.ifBlank { "/" })
+            .add("ondup", "newcopy")
+            .add("async", "1")
+            .add("type", type.toString())
+            .add("fs_ids", fsIds.joinToString(prefix = "[", postfix = "]"))
+        if (type == 2 && gid.isNotBlank()) {
+            formBuilder.add("gid", gid)
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", webUa)
+            .header("Referer", "https://pan.baidu.com/disk/home")
+            .post(formBuilder.build())
+            .build()
+
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0 && errno != 12) {
+            throw IOException(root["show_msg"]?.jsonPrimitive?.content ?: "转存失败 (errno=$errno)")
+        }
+    }
+
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Badge
@@ -29,6 +30,8 @@ import com.linuxacme.voiletpan.data.model.TransferStatus
 import com.linuxacme.voiletpan.ui.screens.FilesScreen
 import com.linuxacme.voiletpan.ui.screens.LoginScreen
 import com.linuxacme.voiletpan.ui.screens.SettingsScreen
+import com.linuxacme.voiletpan.ui.screens.ShareSaveSheet
+import com.linuxacme.voiletpan.ui.screens.SocialShareScreen
 import com.linuxacme.voiletpan.ui.screens.TransfersScreen
 import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
 
@@ -37,6 +40,9 @@ fun VoiletPanRoot(viewModel: MainViewModel) {
     val creds by viewModel.credentials.collectAsState()
     val isAuthBusy by viewModel.isAuthBusy.collectAsState()
     val transfers by viewModel.transfers.collectAsState()
+    val showShareSheet by viewModel.showShareSheet.collectAsState()
+    val pendingShareLink by viewModel.pendingShareLink.collectAsState()
+    val currentPanDir = viewModel.filesState.collectAsState().value.currentPath
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -79,6 +85,12 @@ fun VoiletPanRoot(viewModel: MainViewModel) {
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Rounded.Group, contentDescription = "分享") },
+                    label = { Text("分享") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     icon = {
                         BadgedBox(
                             badge = {
@@ -93,8 +105,8 @@ fun VoiletPanRoot(viewModel: MainViewModel) {
                     label = { Text("传输") }
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = "设置") },
                     label = { Text("设置") }
                 )
@@ -104,9 +116,22 @@ fun VoiletPanRoot(viewModel: MainViewModel) {
         Box(modifier = Modifier.padding(innerPadding)) {
             when (selectedTab) {
                 0 -> FilesScreen(viewModel = viewModel)
-                1 -> TransfersScreen(viewModel = viewModel)
+                1 -> SocialShareScreen(
+                    viewModel = viewModel,
+                    onOpenManualShare = viewModel::openManualShareSheet
+                )
+                2 -> TransfersScreen(viewModel = viewModel)
                 else -> SettingsScreen(viewModel = viewModel)
             }
         }
+    }
+
+    if (showShareSheet) {
+        ShareSaveSheet(
+            viewModel = viewModel,
+            initialLink = pendingShareLink,
+            defaultTargetPath = currentPanDir,
+            onDismiss = viewModel::dismissShareSheet
+        )
     }
 }

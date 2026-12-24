@@ -466,4 +466,273 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshCurrentView()
         }
     }
+
+    // ========================================================================
+    // Share Link, Clipboard Capture, Subscriptions, Groups & Friends
+    // ========================================================================
+
+    private val shareSubRepo = app.shareSubscriptionRepository
+
+    val subscriptions: StateFlow<List<com.linuxacme.voiletpan.data.model.ShareSubscription>> =
+        shareSubRepo.subscriptionsFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    private val _showShareSheet = MutableStateFlow(false)
+    val showShareSheet: StateFlow<Boolean> = _showShareSheet.asStateFlow()
+
+    private val _pendingShareLink = MutableStateFlow<com.linuxacme.voiletpan.data.model.ParsedShareLink?>(null)
+    val pendingShareLink: StateFlow<com.linuxacme.voiletpan.data.model.ParsedShareLink?> = _pendingShareLink.asStateFlow()
+
+    private var lastHandledClipboardKey: String? = null
+
+    private val _groups = MutableStateFlow<List<com.linuxacme.voiletpan.data.model.BaiduGroup>>(emptyList())
+    val groups: StateFlow<List<com.linuxacme.voiletpan.data.model.BaiduGroup>> = _groups.asStateFlow()
+
+    private val _friends = MutableStateFlow<List<com.linuxacme.voiletpan.data.model.BaiduFriend>>(emptyList())
+    val friends: StateFlow<List<com.linuxacme.voiletpan.data.model.BaiduFriend>> = _friends.asStateFlow()
+
+    private val _isSocialLoading = MutableStateFlow(false)
+    val isSocialLoading: StateFlow<Boolean> = _isSocialLoading.asStateFlow()
+
+    fun setClipboardAutoCapture(enabled: Boolean) {
+        viewModelScope.launch { prefs.setClipboardAutoCapture(enabled) }
+    }
+
+    fun inspectClipboardText(rawText: String?) {
+        if (!credentials.value.isLoggedIn || !settings.value.clipboardAutoCapture) return
+        if (_showShareSheet.value) return
+        val parsed = com.linuxacme.voiletpan.data.share.ShareLinkParser.parse(rawText) ?: return
+        if (parsed.dedupKey == lastHandledClipboardKey) return
+        lastHandledClipboardKey = parsed.dedupKey
+        _pendingShareLink.value = parsed
+        _showShareSheet.value = true
+    }
+
+    fun openManualShareSheet() {
+        _pendingShareLink.value = null
+        _showShareSheet.value = true
+    }
+
+    fun dismissShareSheet() {
+        _showShareSheet.value = false
+    }
+
+    suspend fun listRemoteFolders(dir: String): List<FileItem> {
+        return api.listFiles(
+            creds = credentials.value,
+            dir = dir,
+            order = SortField.NAME,
+            desc = false,
+            mobileUa = settings.value.customUserAgent
+        )
+    }
+
+    suspend fun createFolderDirect(parentPath: String, name: String) {
+        val err = CookieParser.validateFilename(name)
+        if (err != null) throw IllegalArgumentException(err)
+        val baseDir = if (parentPath == "/") "" else parentPath.trimEnd('/')
+        api.createFolder(credentials.value, "$baseDir/$name")
+    }
+
+    suspend fun resolveShare(
+        surl: String,
+        pwd: String,
+        dir: String? = null,
+        shareId: String = "",
+        uk: String = "",
+        randsk: String = ""
+    ): com.linuxacme.voiletpan.data.model.ShareListResult {
+        return api.resolveShareAndList(
+            creds = credentials.value,
+            surl = surl,
+            pwd = pwd,
+            dir = dir,
+            existingShareId = shareId,
+            existingUk = uk,
+            existingRandsk = randsk
+        )
+    }
+
+    suspend fun saveShareToPan(
+        parsed: com.linuxacme.voiletpan.data.model.ParsedShareLink,
+        shareResult: com.linuxacme.voiletpan.data.model.ShareListResult,
+        selectedFsIds: List<Long>,
+        targetPath: String,
+        subscribe: Boolean
+    ) {
+        api.transferShareFiles(
+            creds = credentials.value,
+            surl = parsed.surl,
+            shareId = shareResult.shareId,
+            uk = shareResult.uk,
+            randsk = shareResult.randsk,
+            fsIds = selectedFsIds,
+            targetPath = targetPath
+        )
+        if (subscribe) {
+            shareSubRepo.upsert(
+                surl = parsed.surl,
+                shareUrl = parsed.normalizedUrl,
+                pwd = parsed.pwd,
+                title = shareResult.title,
+                targetPath = targetPath,
+                initialFsIds = selectedFsIds.toSet(),
+                initialSavedCount = selectedFsIds.size
+            )
+            emitMessage("已保存到 $targetPath 并开启订阅（${selectedFsIds.size} 项）")
+        } else {
+            emitMessage("已保存到 $targetPath（${selectedFsIds.size} 项）")
+        }
+        refreshQuota()
+        if (_filesState.value.currentPath == targetPath) {
+            refreshCurrentView()
+        }
+    }
+
+    fun setSubscriptionEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch { shareSubRepo.setEnabled(id, enabled) }
+    }
+
+    fun updateSubscriptionTargetPath(id: String, path: String) {
+        viewModelScope.launch {
+            shareSubRepo.updateTargetPath(id, path)
+            emitMessage("订阅保存目录已修改为：$path")
+        }
+    }
+
+    fun removeSubscription(id: String) {
+        viewModelScope.launch {
+            shareSubRepo.remove(id)
+            emitMessage("已取消订阅")
+        }
+    }
+
+    fun syncSubscription(sub: com.linuxacme.voiletpan.data.model.ShareSubscription) {
+        viewModelScope.launch {
+            val creds = credentials.value
+            if (!creds.isLoggedIn) return@launch
+            try {
+                val res = api.resolveShareAndList(creds, sub.surl, sub.pwd)
+                val newFiles = res.files.filter { it.fsId !in sub.knownFsIds }
+                if (newFiles.isNotEmpty()) {
+                    api.transferShareFiles(
+                        creds = creds,
+                        surl = sub.surl,
+                        shareId = res.shareId,
+                        uk = res.uk,
+                        randsk = res.randsk,
+                        fsIds = newFiles.map { it.fsId },
+                        targetPath = sub.targetPath
+                    )
+                    shareSubRepo.recordSyncResult(
+                        id = sub.id,
+                        newFsIds = newFiles.map { it.fsId }.toSet(),
+                        addedCount = newFiles.size,
+                        statusMessage = "新增转存 ${newFiles.size} 项",
+                        updatedTitle = res.title
+                    )
+                    emitMessage("「${res.title}」新增转存 ${newFiles.size} 项")
+                } else {
+                    shareSubRepo.recordSyncResult(
+                        id = sub.id,
+                        newFsIds = emptySet(),
+                        addedCount = 0,
+                        statusMessage = "已是最新",
+                        updatedTitle = res.title
+                    )
+                    emitMessage("「${res.title}」已是最新")
+                }
+            } catch (e: Exception) {
+                shareSubRepo.recordSyncResult(
+                    id = sub.id,
+                    newFsIds = emptySet(),
+                    addedCount = 0,
+                    statusMessage = "同步失败：${e.message?.take(40) ?: "未知错误"}"
+                )
+                emitMessage("同步失败：${e.message}")
+            }
+        }
+    }
+
+    fun syncAllSubscriptions() {
+        val enabled = subscriptions.value.filter { it.enabled }
+        if (enabled.isEmpty()) {
+            emitMessage("暂无已启用的订阅")
+            return
+        }
+        emitMessage("开始检查 ${enabled.size} 个订阅…")
+        enabled.forEach { syncSubscription(it) }
+    }
+
+    fun loadGroups() {
+        viewModelScope.launch {
+            if (!credentials.value.isLoggedIn) return@launch
+            _isSocialLoading.value = true
+            try {
+                _groups.value = api.listGroups(credentials.value)
+            } catch (e: Exception) {
+                emitMessage("加载群组失败：${e.message}")
+            } finally {
+                _isSocialLoading.value = false
+            }
+        }
+    }
+
+    fun loadFriends() {
+        viewModelScope.launch {
+            if (!credentials.value.isLoggedIn) return@launch
+            _isSocialLoading.value = true
+            try {
+                _friends.value = api.listFriends(credentials.value)
+            } catch (e: Exception) {
+                emitMessage("加载好友失败：${e.message}")
+            } finally {
+                _isSocialLoading.value = false
+            }
+        }
+    }
+
+    suspend fun loadGroupShares(gid: String) = api.listGroupShares(credentials.value, gid)
+
+    suspend fun loadFriendShares(uk: Long) = api.listFriendShares(credentials.value, uk)
+
+    suspend fun loadMboxSubfolder(
+        fromUk: Long,
+        msgId: String,
+        fsId: Long,
+        type: Int,
+        gid: String
+    ) = api.listMboxSubfolder(credentials.value, fromUk, msgId, fsId, type, gid)
+
+    fun saveMboxFileToPan(
+        fromUk: Long,
+        msgId: String,
+        fsId: Long,
+        fileName: String,
+        targetPath: String,
+        type: Int,
+        gid: String
+    ) {
+        viewModelScope.launch {
+            try {
+                api.transferMboxFiles(
+                    creds = credentials.value,
+                    fromUk = fromUk,
+                    msgId = msgId,
+                    fsIds = listOf(fsId),
+                    targetPath = targetPath,
+                    type = type,
+                    gid = gid
+                )
+                emitMessage("已将「$fileName」保存到 $targetPath")
+                refreshQuota()
+            } catch (e: Exception) {
+                emitMessage("保存失败：${e.message}")
+            }
+        }
+    }
+
 }
