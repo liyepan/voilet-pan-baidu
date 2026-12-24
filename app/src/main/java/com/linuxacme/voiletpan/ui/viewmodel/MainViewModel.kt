@@ -15,6 +15,8 @@ import com.linuxacme.voiletpan.data.model.QuotaInfo
 import com.linuxacme.voiletpan.data.model.SortField
 import com.linuxacme.voiletpan.data.model.ThemeMode
 import com.linuxacme.voiletpan.data.model.TransferTask
+import com.linuxacme.voiletpan.data.storage.CacheManager
+import com.linuxacme.voiletpan.ui.components.formatBytes
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -79,6 +81,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isAuthBusy = MutableStateFlow(false)
     val isAuthBusy: StateFlow<Boolean> = _isAuthBusy.asStateFlow()
+
+    private val _cacheSizeBytes = MutableStateFlow(0L)
+    val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -356,14 +361,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadItems(items: List<FileItem>) {
+        if (items.isEmpty()) return
+        clearSelection()
         val filesOnly = items.filterNot { it.isDir }
-        if (filesOnly.isEmpty()) {
-            emitMessage("暂不支持直接下载文件夹，请选择文件")
+        val folders = items.filter { it.isDir }
+
+        filesOnly.forEach { transferManager.enqueueDownload(it) }
+
+        if (folders.isEmpty()) {
+            emitMessage("已添加 ${filesOnly.size} 个下载任务到传输列表")
             return
         }
-        filesOnly.forEach { transferManager.enqueueDownload(it) }
-        clearSelection()
-        emitMessage("已添加 ${filesOnly.size} 个下载任务到传输列表")
+
+        emitMessage("正在解析文件夹…")
+        viewModelScope.launch {
+            val creds = credentials.value
+            val ua = settings.value.customUserAgent
+            var totalQueued = filesOnly.size
+            var failedFolders = 0
+            for (folder in folders) {
+                try {
+                    val nested = api.listFilesRecursive(creds, folder, ua)
+                    nested.forEach { (fileItem, relSubDir) ->
+                        transferManager.enqueueDownload(fileItem, relSubDir)
+                    }
+                    totalQueued += nested.size
+                } catch (e: Exception) {
+                    failedFolders++
+                    emitMessage("解析文件夹「${folder.serverFilename}」失败：${e.message}")
+                }
+            }
+            if (totalQueued > 0) {
+                emitMessage("已添加 $totalQueued 个文件到下载队列")
+            } else if (failedFolders == 0) {
+                emitMessage("所选文件夹为空，无可下载文件")
+            }
+        }
     }
 
     fun uploadUris(uris: List<Uri>) {
@@ -376,7 +409,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pauseTransfer(id: String) = transferManager.pauseTask(id)
     fun resumeTransfer(id: String) = transferManager.resumeTask(id)
     fun cancelTransfer(id: String) = transferManager.cancelTask(id)
-    fun clearFinishedTransfers() = transferManager.clearFinished()
+    fun deleteTransfer(id: String, deleteLocalFile: Boolean = false) {
+        transferManager.deleteTask(id, deleteLocalFile)
+        refreshCacheSize()
+    }
+    fun clearFinishedTransfers() {
+        transferManager.clearFinished()
+        refreshCacheSize()
+    }
+    fun clearAllTransfers() {
+        transferManager.clearAllTasks()
+        refreshCacheSize()
+        emitMessage("已清空全部传输记录与临时文件")
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            _cacheSizeBytes.value = CacheManager.calculateCacheSizeBytes(app)
+        }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            val freed = CacheManager.clearAllCache(app, transferManager.activeTempPaths())
+            _cacheSizeBytes.value = CacheManager.calculateCacheSizeBytes(app)
+            emitMessage("已清理缓存：${formatBytes(freed)}")
+        }
+    }
 
     fun setDynamicColor(enabled: Boolean) {
         viewModelScope.launch { prefs.setDynamicColor(enabled) }

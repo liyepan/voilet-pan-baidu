@@ -14,15 +14,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,11 +36,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +62,9 @@ import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
 fun TransfersScreen(viewModel: MainViewModel) {
     val tasks by viewModel.transfers.collectAsState()
     var filterTab by remember { mutableIntStateOf(0) }
+    var deleteDialogTask by remember { mutableStateOf<TransferTask?>(null) }
+    var deleteLocalChecked by remember { mutableStateOf(false) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
 
     val filtered = remember(tasks, filterTab) {
         when (filterTab) {
@@ -70,8 +79,13 @@ fun TransfersScreen(viewModel: MainViewModel) {
             TopAppBar(
                 title = { Text("传输列表") },
                 actions = {
-                    IconButton(onClick = viewModel::clearFinishedTransfers) {
-                        Icon(Icons.Rounded.CleaningServices, contentDescription = "清除已完成")
+                    if (tasks.isNotEmpty()) {
+                        IconButton(onClick = viewModel::clearFinishedTransfers) {
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = "清空已完成")
+                        }
+                        IconButton(onClick = { showClearAllDialog = true }) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "清空全部")
+                        }
                     }
                 }
             )
@@ -114,12 +128,68 @@ fun TransfersScreen(viewModel: MainViewModel) {
                             task = task,
                             onPause = { viewModel.pauseTransfer(task.id) },
                             onResume = { viewModel.resumeTransfer(task.id) },
-                            onCancel = { viewModel.cancelTransfer(task.id) }
+                            onDelete = {
+                                if (task.type == TransferType.DOWNLOAD &&
+                                    task.status == TransferStatus.COMPLETED &&
+                                    !task.savedUriOrPath.isNullOrBlank()
+                                ) {
+                                    deleteLocalChecked = false
+                                    deleteDialogTask = task
+                                } else {
+                                    viewModel.deleteTransfer(task.id, deleteLocalFile = false)
+                                }
+                            }
                         )
                     }
                 }
             }
         }
+    }
+
+    deleteDialogTask?.let { task ->
+        AlertDialog(
+            onDismissRequest = { deleteDialogTask = null },
+            title = { Text("删除传输记录") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("确定删除「${task.fileName}」的下载记录吗？")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = deleteLocalChecked,
+                            onCheckedChange = { deleteLocalChecked = it }
+                        )
+                        Text("同时删除本地已下载文件")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val delLocal = deleteLocalChecked
+                    deleteDialogTask = null
+                    viewModel.deleteTransfer(task.id, deleteLocalFile = delLocal)
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteDialogTask = null }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            title = { Text("清空全部传输任务") },
+            text = { Text("将取消所有进行中的任务、清理未完成的临时缓存文件，并清空传输列表（不会删除已完成的本地文件）。") },
+            confirmButton = {
+                Button(onClick = {
+                    showClearAllDialog = false
+                    viewModel.clearAllTransfers()
+                }) { Text("清空全部") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) { Text("取消") }
+            }
+        )
     }
 }
 
@@ -128,7 +198,7 @@ private fun TransferTaskCard(
     task: TransferTask,
     onPause: () -> Unit,
     onResume: () -> Unit,
-    onCancel: () -> Unit
+    onDelete: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -139,7 +209,7 @@ private fun TransferTaskCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
@@ -169,16 +239,10 @@ private fun TransferTaskCard(
                         IconButton(onClick = onPause) {
                             Icon(Icons.Rounded.Pause, contentDescription = "暂停")
                         }
-                        IconButton(onClick = onCancel) {
-                            Icon(Icons.Rounded.Cancel, contentDescription = "取消")
-                        }
                     }
                     TransferStatus.PAUSED -> {
                         IconButton(onClick = onResume) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = "继续")
-                        }
-                        IconButton(onClick = onCancel) {
-                            Icon(Icons.Rounded.Cancel, contentDescription = "取消")
                         }
                     }
                     TransferStatus.FAILED, TransferStatus.CANCELLED -> {
@@ -187,6 +251,13 @@ private fun TransferTaskCard(
                         }
                     }
                     TransferStatus.COMPLETED -> Unit
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Rounded.Delete,
+                        contentDescription = "删除任务",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

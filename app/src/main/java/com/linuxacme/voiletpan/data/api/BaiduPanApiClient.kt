@@ -32,7 +32,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+
+data class DownloadCandidate(
+    val url: String,
+    val userAgent: String,
+    val cookie: String,
+    val useChunkedRange: Boolean = true,
+    val sourceLabel: String = "locatedownload"
+)
 
 class BaiduPanApiClient {
 
@@ -47,6 +56,7 @@ class BaiduPanApiClient {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     val downloadClient: OkHttpClient = OkHttpClient.Builder()
@@ -54,6 +64,7 @@ class BaiduPanApiClient {
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private fun executeJson(request: Request): String {
@@ -66,10 +77,6 @@ class BaiduPanApiClient {
         }
     }
 
-    /**
-     * Verifies BDUSS/STOKEN via /api/loginStatus & /api/gettemplatevariable & /rest/2.0/membership/user/info
-     * and enriches credentials with uid, username, avatarUrl, bdstoken, and vipType.
-     */
     suspend fun verifyAndFetchAccount(
         creds: BaiduAuthCredentials,
         webUa: String = AppSettings.DEFAULT_WEB_UA
@@ -209,6 +216,51 @@ class BaiduPanApiClient {
         val resp = json.decodeFromString(FileListResponse.serializer(), body)
         if (resp.errno != 0) throw IOException("获取目录失败 (errno=${resp.errno}): ${resp.errmsg}")
         resp.list
+    }
+
+    /**
+     * Recursively walks a remote folder with pagination and returns pairs of (fileItem, relativeSubDir).
+     * For example, downloading folder "/Photos" with file "/Photos/2026/a.jpg" yields relativeSubDir = "Photos/2026".
+     */
+    suspend fun listFilesRecursive(
+        creds: BaiduAuthCredentials,
+        folderItem: FileItem,
+        mobileUa: String = AppSettings.DEFAULT_MOBILE_UA
+    ): List<Pair<FileItem, String>> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<Pair<FileItem, String>>()
+        val queue = ArrayDeque<Pair<String, String>>()
+        val rootFolderName = folderItem.serverFilename.ifBlank {
+            folderItem.path.trimEnd('/').substringAfterLast('/').ifBlank { "Folder" }
+        }
+        queue.add(folderItem.path to rootFolderName)
+
+        val pageSize = 500
+        while (queue.isNotEmpty()) {
+            val (dirPath, relDir) = queue.removeFirst()
+            var page = 1
+            while (true) {
+                val items = listFiles(
+                    creds = creds,
+                    dir = dirPath,
+                    order = SortField.NAME,
+                    desc = false,
+                    page = page,
+                    num = pageSize,
+                    mobileUa = mobileUa
+                )
+                for (child in items) {
+                    if (child.isDir) {
+                        val childRel = if (relDir.isBlank()) child.serverFilename else "$relDir/${child.serverFilename}"
+                        queue.add(child.path to childRel)
+                    } else {
+                        results += child to relDir
+                    }
+                }
+                if (items.size < pageSize) break
+                page++
+            }
+        }
+        results
     }
 
     suspend fun listCategory(
@@ -386,8 +438,70 @@ class BaiduPanApiClient {
     }
 
     /**
-     * Resolves direct download URLs using Baidu PCS locatedownload + LocateSign (adapted from BaiduPCS-Rust).
+     * Resolves prioritized download candidates:
+     * 1. PCS locatedownload URLs (non-nb.cache first, matching BaiduPCS-Rust exact raw query + BDUSS cookie + mobile UA)
+     * 2. PCS direct download endpoint fallback (d.pcs.baidu.com/rest/2.0/pcs/file?method=download)
+     * 3. xpan/multimedia filemetas dlink fallback (when fsId > 0)
      */
+    suspend fun resolveDownloadCandidates(
+        creds: BaiduAuthCredentials,
+        remotePath: String,
+        fsId: Long = 0L,
+        mobileUa: String = AppSettings.DEFAULT_MOBILE_UA
+    ): List<DownloadCandidate> = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<DownloadCandidate>()
+        val bdussCookie = creds.bdussOnlyCookie()
+
+        // 1. Primary: PCS locatedownload (exact BaiduPCS-Rust parameters & signature)
+        val locateUrls = runCatching {
+            getLocateDownloadUrls(creds, remotePath, mobileUa)
+        }.getOrDefault(emptyList())
+
+        // Deprioritize nb.cache URLs (often 403) just like BaiduPCS-Rust
+        val (nbCacheUrls, preferredUrls) = locateUrls.partition {
+            it.startsWith("http://nb.cache") || it.startsWith("https://nb.cache")
+        }
+        (preferredUrls + nbCacheUrls).forEach { url ->
+            candidates += DownloadCandidate(
+                url = url,
+                userAgent = mobileUa,
+                cookie = bdussCookie,
+                useChunkedRange = true,
+                sourceLabel = "locatedownload"
+            )
+        }
+
+        // 2. Fallback: PCS direct download endpoint
+        val encodedPath = URLEncoder.encode(remotePath, "UTF-8").replace("+", "%20")
+        val pcsDirectUrl =
+            "https://d.pcs.baidu.com/rest/2.0/pcs/file?method=download&app_id=250528&path=$encodedPath"
+        candidates += DownloadCandidate(
+            url = pcsDirectUrl,
+            userAgent = mobileUa,
+            cookie = bdussCookie,
+            useChunkedRange = true,
+            sourceLabel = "pcs-direct"
+        )
+
+        // 3. Fallback: xpan/multimedia filemetas dlink (requires fsId)
+        if (fsId > 0L) {
+            runCatching { fetchFileMetaDlink(creds, fsId) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { dlink ->
+                    candidates += DownloadCandidate(
+                        url = dlink,
+                        userAgent = "pan.baidu.com",
+                        cookie = creds.cookieHeader(),
+                        useChunkedRange = true,
+                        sourceLabel = "filemetas-dlink"
+                    )
+                }
+        }
+
+        candidates
+    }
+
     suspend fun getLocateDownloadUrls(
         creds: BaiduAuthCredentials,
         remotePath: String,
@@ -395,26 +509,22 @@ class BaiduPanApiClient {
     ): List<String> = withContext(Dispatchers.IO) {
         if (creds.uid == 0L) throw IOException("用户 UID 未知，请先刷新账号信息或重新登录")
         val sign = LocateSign.create(uid = creds.uid, bduss = creds.bduss)
-        val urlBuilder = "https://pcs.baidu.com/rest/2.0/pcs/file".toHttpUrl().newBuilder()
-            .addQueryParameter("ant", "1")
-            .addQueryParameter("check_blue", "1")
-            .addQueryParameter("es", "1")
-            .addQueryParameter("esl", "1")
-            .addQueryParameter("app_id", "250528")
-            .addQueryParameter("method", "locatedownload")
-            .addQueryParameter("path", remotePath)
-            .addQueryParameter("ver", "4.0")
-            .addQueryParameter("clienttype", "17")
-            .addQueryParameter("channel", "0")
-            .addQueryParameter("apn_id", "1_0")
-            .addQueryParameter("freeisp", "0")
-            .addQueryParameter("queryfree", "0")
-            .addQueryParameter("use", "0")
-        sign.toQueryParams().forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+        val encodedPath = URLEncoder.encode(remotePath, "UTF-8").replace("+", "%20")
+        // Match BaiduPCS-Rust exact raw query format (devuid/cuid keep literal "|0")
+        val rawUrl = buildString {
+            append("https://pcs.baidu.com/rest/2.0/pcs/file?")
+            append("ant=1&check_blue=1&es=1&esl=1&app_id=250528&method=locatedownload")
+            append("&path=").append(encodedPath)
+            append("&ver=4.0&clienttype=17&channel=0&apn_id=1_0&freeisp=0&queryfree=0&use=0")
+            append("&time=").append(sign.time)
+            append("&rand=").append(sign.rand)
+            append("&devuid=").append(sign.devUid)
+            append("&cuid=").append(sign.devUid)
+        }
 
         val req = Request.Builder()
-            .url(urlBuilder.build())
-            .header("Cookie", creds.cookieHeader())
+            .url(rawUrl)
+            .header("Cookie", creds.bdussOnlyCookie())
             .header("User-Agent", mobileUa)
             .post(ByteArray(0).toRequestBody(null))
             .build()
@@ -434,6 +544,26 @@ class BaiduPanApiClient {
 
         if (urls.isEmpty()) throw IOException("未获取到可用下载链接")
         urls
+    }
+
+    private fun fetchFileMetaDlink(creds: BaiduAuthCredentials, fsId: Long): String? {
+        val url = "https://pan.baidu.com/rest/2.0/xpan/multimedia".toHttpUrl().newBuilder()
+            .addQueryParameter("method", "filemetas")
+            .addQueryParameter("dlink", "1")
+            .addQueryParameter("fsids", "[$fsId]")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", creds.cookieHeader())
+            .header("User-Agent", "pan.baidu.com")
+            .get()
+            .build()
+        val body = executeJson(req)
+        val root = json.parseToJsonElement(body).jsonObject
+        val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+        if (errno != 0) return null
+        val list = root["list"]?.jsonArray ?: return null
+        return list.firstOrNull()?.jsonObject?.get("dlink")?.jsonPrimitive?.content
     }
 
     suspend fun precreate(

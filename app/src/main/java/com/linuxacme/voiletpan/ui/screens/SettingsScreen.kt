@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,11 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val creds by viewModel.credentials.collectAsState()
     val quota by viewModel.quota.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshCacheSize()
+    }
 
     var showUaDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -246,6 +252,28 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         TextButton(onClick = { showUaDialog = true }) { Text("修改") }
                     }
                 }
+            }
+
+            // Storage & Cache Section
+            Text(
+                text = "存储与缓存",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                ListItem(
+                    headlineContent = { Text("清理应用缓存与临时文件") },
+                    supportingContent = { Text("当前占用：${formatBytes(cacheSizeBytes)}（含缩略图缓存及未完成临时文件）") },
+                    trailingContent = {
+                        TextButton(onClick = viewModel::clearCache) {
+                            Text("清理")
+                        }
+                    }
+                )
             }
 
             // About & Sign out

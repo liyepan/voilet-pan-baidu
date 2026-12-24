@@ -454,11 +454,12 @@ fun FilesScreen(viewModel: MainViewModel) {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
                 HorizontalDivider()
-                if (!item.isDir) {
-                    SheetAction(Icons.Rounded.Download, "下载到本地") {
-                        sheetItem = null
-                        viewModel.downloadItems(listOf(item))
-                    }
+                SheetAction(
+                    Icons.Rounded.Download,
+                    if (item.isDir) "下载整个文件夹" else "下载到本地"
+                ) {
+                    sheetItem = null
+                    viewModel.downloadItems(listOf(item))
                 }
                 SheetAction(Icons.Rounded.DriveFileRenameOutline, "重命名") {
                     sheetItem = null

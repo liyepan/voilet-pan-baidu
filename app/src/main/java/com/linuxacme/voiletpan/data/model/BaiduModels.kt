@@ -26,6 +26,8 @@ data class BaiduAuthCredentials(
         return parts.joinToString("; ")
     }
 
+    fun bdussOnlyCookie(): String = if (bduss.isNotBlank()) "BDUSS=$bduss" else ""
+
     fun vipLabel(): String = when (vipType) {
         2 -> "超级会员 SVIP"
         1 -> "普通会员 VIP"
@@ -172,6 +174,9 @@ data class TransferTask(
     val speedBytesPerSec: Long = 0L,
     val status: TransferStatus = TransferStatus.QUEUED,
     val message: String? = null,
+    val fsId: Long = 0L,
+    val relativeSubDir: String = "",
+    val savedUriOrPath: String? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 ) {
     val progress: Float

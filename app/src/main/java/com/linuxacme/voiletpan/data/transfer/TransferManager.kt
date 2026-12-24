@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.linuxacme.voiletpan.data.api.BaiduPanApiClient
+import com.linuxacme.voiletpan.data.api.DownloadCandidate
 import com.linuxacme.voiletpan.data.auth.LocateSign
 import com.linuxacme.voiletpan.data.model.AppSettings
 import com.linuxacme.voiletpan.data.model.FileItem
@@ -31,6 +32,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
@@ -70,10 +72,22 @@ class TransferManager(
         }
     }
 
-    fun enqueueDownload(item: FileItem) {
+    fun activeTempPaths(): Set<String> =
+        _tasks.value
+            .filter {
+                it.type == TransferType.DOWNLOAD &&
+                    (it.status == TransferStatus.RUNNING ||
+                        it.status == TransferStatus.QUEUED ||
+                        it.status == TransferStatus.PAUSED)
+            }
+            .map { it.localPathOrUri }
+            .toSet()
+
+    fun enqueueDownload(item: FileItem, relativeSubDir: String = "") {
         if (item.isDir) return
         val id = UUID.randomUUID().toString()
-        val tempFile = File(context.cacheDir, "dl_${id}_${item.serverFilename}")
+        val safeName = item.serverFilename.replace(Regex("""[/\\:*?"<>|]"""), "_")
+        val tempFile = File(context.cacheDir, "dl_${id}_${safeName}.part")
         val task = TransferTask(
             id = id,
             type = TransferType.DOWNLOAD,
@@ -81,7 +95,9 @@ class TransferManager(
             remotePath = item.path,
             localPathOrUri = tempFile.absolutePath,
             totalBytes = item.size,
-            status = TransferStatus.QUEUED
+            status = TransferStatus.QUEUED,
+            fsId = item.fsId,
+            relativeSubDir = relativeSubDir.trim('/')
         )
         _tasks.update { listOf(task) + it }
         startTask(id)
@@ -135,11 +151,57 @@ class TransferManager(
         }
     }
 
+    fun deleteTask(taskId: String, deleteLocalFile: Boolean = false) {
+        cancelledIds.add(taskId)
+        pausedIds.remove(taskId)
+        activeJobs.remove(taskId)?.cancel()
+        val task = _tasks.value.firstOrNull { it.id == taskId }
+        _tasks.update { list -> list.filterNot { it.id == taskId } }
+
+        if (task != null && task.type == TransferType.DOWNLOAD) {
+            // Always clean up partial temp file
+            runCatching { File(task.localPathOrUri).delete() }
+            if (deleteLocalFile && !task.savedUriOrPath.isNullOrBlank()) {
+                deleteSavedLocalFile(task.savedUriOrPath)
+            }
+        }
+    }
+
     fun clearFinished() {
+        val toRemove = _tasks.value.filter {
+            it.status == TransferStatus.COMPLETED || it.status == TransferStatus.CANCELLED
+        }
+        toRemove.forEach { task ->
+            if (task.type == TransferType.DOWNLOAD) {
+                runCatching { File(task.localPathOrUri).delete() }
+            }
+        }
         _tasks.update { list ->
             list.filterNot {
-                it.status == TransferStatus.COMPLETED ||
-                    it.status == TransferStatus.CANCELLED
+                it.status == TransferStatus.COMPLETED || it.status == TransferStatus.CANCELLED
+            }
+        }
+    }
+
+    fun clearAllTasks() {
+        val current = _tasks.value
+        current.forEach { task ->
+            cancelledIds.add(task.id)
+            pausedIds.remove(task.id)
+            activeJobs.remove(task.id)?.cancel()
+            if (task.type == TransferType.DOWNLOAD) {
+                runCatching { File(task.localPathOrUri).delete() }
+            }
+        }
+        _tasks.value = emptyList()
+    }
+
+    private fun deleteSavedLocalFile(savedUriOrPath: String) {
+        runCatching {
+            if (savedUriOrPath.startsWith("content://")) {
+                context.contentResolver.delete(Uri.parse(savedUriOrPath), null, null)
+            } else {
+                File(savedUriOrPath).delete()
             }
         }
     }
@@ -157,7 +219,7 @@ class TransferManager(
                     }
                 }
             } catch (_: CancellationException) {
-                // Handled by pauseTask / cancelTask
+                // Handled by pauseTask / cancelTask / deleteTask
             } catch (e: Exception) {
                 if (!pausedIds.contains(taskId) && !cancelledIds.contains(taskId)) {
                     updateTask(taskId) {
@@ -175,54 +237,102 @@ class TransferManager(
         activeJobs[taskId] = job
     }
 
+    /**
+     * Downloads a Baidu Pan file using bounded 4MB Range chunks (respecting Baidu CDN's 5MB Range cap
+     * that causes HTTP 403 on full/unbounded requests), with automatic candidate URL failover and
+     * PCS direct / filemetas dlink fallbacks.
+     */
     private suspend fun runDownload(task: TransferTask) = withContext(Dispatchers.IO) {
         val creds = prefs.credentials.value
         val settings = prefs.settingsFlow.first()
         val ua = settings.customUserAgent.ifBlank { AppSettings.DEFAULT_MOBILE_UA }
 
-        val urls = apiClient.getLocateDownloadUrls(creds, task.remotePath, ua)
-        val tempFile = File(task.localPathOrUri)
-        var existingBytes = if (tempFile.exists()) tempFile.length() else 0L
-        if (task.totalBytes > 0L && existingBytes > task.totalBytes) {
-            tempFile.delete()
-            existingBytes = 0L
+        val candidates = apiClient.resolveDownloadCandidates(
+            creds = creds,
+            remotePath = task.remotePath,
+            fsId = task.fsId,
+            mobileUa = ua
+        )
+        if (candidates.isEmpty()) {
+            throw IOException("未获取到任何可用的下载节点")
         }
 
-        var lastError: Exception? = null
-        var succeeded = false
+        val tempFile = File(task.localPathOrUri)
+        var offset = if (tempFile.exists()) tempFile.length() else 0L
+        if (task.totalBytes > 0L && offset > task.totalBytes) {
+            tempFile.delete()
+            offset = 0L
+        }
 
-        for (downloadUrl in urls) {
-            if (pausedIds.contains(task.id) || cancelledIds.contains(task.id)) return@withContext
-            try {
-                val reqBuilder = Request.Builder()
-                    .url(downloadUrl)
-                    .header("Cookie", creds.cookieHeader())
-                    .header("User-Agent", ua)
-                if (existingBytes > 0L) {
-                    reqBuilder.header("Range", "bytes=$existingBytes-")
+        // Empty 0-byte file shortcut
+        if (task.totalBytes == 0L) {
+            tempFile.createNewFile()
+            val (displayPath, savedUriOrPath) = saveToDownloads(tempFile, task.fileName, task.relativeSubDir)
+            runCatching { tempFile.delete() }
+            updateTask(task.id) {
+                it.copy(
+                    status = TransferStatus.COMPLETED,
+                    transferredBytes = 0L,
+                    speedBytesPerSec = 0L,
+                    savedUriOrPath = savedUriOrPath,
+                    message = "已保存到 $displayPath"
+                )
+            }
+            return@withContext
+        }
+
+        val rangeChunkSize = 4L * 1024L * 1024L // 4MB (< Baidu CDN's 5MB hard limit)
+        var totalSize = task.totalBytes
+        var candidateIdx = 0
+        val errorLog = mutableListOf<String>()
+        var lastTickMs = System.currentTimeMillis()
+        var bytesSinceTick = 0L
+
+        RandomAccessFile(tempFile, "rw").use { raf ->
+            while (offset < totalSize) {
+                if (pausedIds.contains(task.id) || cancelledIds.contains(task.id)) {
+                    return@withContext
+                }
+                if (candidateIdx >= candidates.size) {
+                    val summary = errorLog.takeLast(3).joinToString("; ")
+                    throw IOException("下载失败（已尝试 ${candidates.size} 个节点）：$summary")
                 }
 
-                apiClient.downloadClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful && resp.code != 206) {
-                        throw IOException("HTTP ${resp.code}")
+                val candidate = candidates[candidateIdx]
+                val host = candidate.url.toHttpUrlOrNull()?.host ?: candidate.sourceLabel
+                val chunkEnd = minOf(offset + rangeChunkSize - 1L, totalSize - 1L)
+
+                try {
+                    val reqBuilder = Request.Builder()
+                        .url(candidate.url)
+                        .header("Cookie", candidate.cookie)
+                        .header("User-Agent", candidate.userAgent)
+                        .header("Accept", "*/*")
+                    if (candidate.useChunkedRange) {
+                        reqBuilder.header("Range", "bytes=$offset-$chunkEnd")
                     }
-                    val body = resp.body ?: throw IOException("空响应体")
-                    val append = resp.code == 206 && existingBytes > 0L
-                    if (!append) existingBytes = 0L
-                    val totalSize = if (task.totalBytes > 0L) {
-                        task.totalBytes
-                    } else if (body.contentLength() > 0L) {
-                        existingBytes + body.contentLength()
-                    } else 0L
 
-                    val raf = RandomAccessFile(tempFile, "rw")
-                    raf.use { out ->
-                        out.seek(existingBytes)
+                    apiClient.downloadClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.code != 206 && resp.code != 200) {
+                            throw IOException("HTTP ${resp.code} ($host / ${candidate.sourceLabel})")
+                        }
+                        val body = resp.body ?: throw IOException("空响应体 ($host)")
+
+                        // Parse actual total size from Content-Range if present
+                        resp.header("Content-Range")?.let { cr ->
+                            cr.substringAfter('/', "").toLongOrNull()?.takeIf { it > 0L }?.let { actualTotal ->
+                                totalSize = actualTotal
+                            }
+                        }
+
+                        // If server returned 200 OK instead of 206, restart from 0
+                        if (resp.code == 200 && offset > 0L) {
+                            offset = 0L
+                        }
+                        raf.seek(offset)
+
                         val buf = ByteArray(64 * 1024)
-                        var downloaded = existingBytes
-                        var lastTickMs = System.currentTimeMillis()
-                        var bytesSinceTick = 0L
-
+                        var chunkWritten = 0L
                         body.byteStream().use { input ->
                             while (true) {
                                 if (pausedIds.contains(task.id) || cancelledIds.contains(task.id)) {
@@ -230,8 +340,9 @@ class TransferManager(
                                 }
                                 val read = input.read(buf)
                                 if (read == -1) break
-                                out.write(buf, 0, read)
-                                downloaded += read
+                                raf.write(buf, 0, read)
+                                offset += read
+                                chunkWritten += read
                                 bytesSinceTick += read
 
                                 val now = System.currentTimeMillis()
@@ -243,67 +354,81 @@ class TransferManager(
                                     updateTask(task.id) {
                                         it.copy(
                                             totalBytes = totalSize,
-                                            transferredBytes = downloaded,
+                                            transferredBytes = offset,
                                             speedBytesPerSec = speed
                                         )
                                     }
                                 }
                             }
                         }
+
+                        if (chunkWritten == 0L && offset < totalSize) {
+                            throw IOException("节点返回 0 字节 ($host)")
+                        }
                         updateTask(task.id) {
-                            it.copy(
-                                totalBytes = maxOf(totalSize, downloaded),
-                                transferredBytes = downloaded,
-                                speedBytesPerSec = 0L
-                            )
+                            it.copy(totalBytes = totalSize, transferredBytes = offset)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errorLog += (e.message ?: "未知错误")
+                    candidateIdx++
                 }
-                succeeded = true
-                break
-            } catch (e: Exception) {
-                lastError = e
             }
         }
 
-        if (!succeeded) {
-            throw lastError ?: IOException("所有下载节点均失败")
-        }
-
-        val savedLocation = saveToDownloads(tempFile, task.fileName)
+        val (displayPath, savedUriOrPath) = saveToDownloads(tempFile, task.fileName, task.relativeSubDir)
         runCatching { tempFile.delete() }
         updateTask(task.id) {
             it.copy(
                 status = TransferStatus.COMPLETED,
                 speedBytesPerSec = 0L,
-                transferredBytes = maxOf(it.totalBytes, it.transferredBytes),
-                message = "已保存到 $savedLocation"
+                totalBytes = maxOf(totalSize, offset),
+                transferredBytes = maxOf(totalSize, offset),
+                savedUriOrPath = savedUriOrPath,
+                message = "已保存到 $displayPath"
             )
         }
     }
 
-    private fun saveToDownloads(tempFile: File, fileName: String): String {
+    private fun saveToDownloads(
+        tempFile: File,
+        fileName: String,
+        relativeSubDir: String
+    ): Pair<String, String> {
+        val subPath = if (relativeSubDir.isBlank()) {
+            "VoiletPan"
+        } else {
+            "VoiletPan/${relativeSubDir.trim('/')}"
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/VoiletPan")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/$subPath")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IOException("无法写入系统下载目录")
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(tempFile).use { input -> input.copyTo(out, 64 * 1024) }
-            } ?: throw IOException("无法打开下载输出流")
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return "Downloads/VoiletPan/$fileName"
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(tempFile).use { input -> input.copyTo(out, 64 * 1024) }
+                } ?: throw IOException("无法打开下载输出流")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+            return "Downloads/$subPath/$fileName" to uri.toString()
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "VoiletPan"
+                subPath
             )
             if (!dir.exists()) dir.mkdirs()
             var target = File(dir, fileName)
@@ -319,7 +444,7 @@ class TransferManager(
             FileInputStream(tempFile).use { input ->
                 FileOutputStream(target).use { out -> input.copyTo(out, 64 * 1024) }
             }
-            return target.absolutePath
+            return target.absolutePath to target.absolutePath
         }
     }
 
@@ -329,10 +454,9 @@ class TransferManager(
         val ua = settings.customUserAgent.ifBlank { AppSettings.DEFAULT_MOBILE_UA }
         val uri = Uri.parse(task.localPathOrUri)
 
-        val chunkSize = 4 * 1024 * 1024 // 4MB Baidu PCS standard chunk size
+        val chunkSize = 4 * 1024 * 1024
         val resolver = context.contentResolver
 
-        // Pass 1: compute block_list MD5s and exact size
         val md5List = mutableListOf<String>()
         var totalSize = 0L
         resolver.openInputStream(uri)?.use { input ->
@@ -353,7 +477,6 @@ class TransferManager(
         updateTask(task.id) { it.copy(totalBytes = totalSize) }
         val blockListJson = buildJsonArray { md5List.forEach { add(JsonPrimitive(it)) } }.toString()
 
-        // Step 1: Precreate (also attempts Rapid Upload / 秒传)
         val precreate = apiClient.precreate(creds, task.remotePath, totalSize, blockListJson, ua)
         if (precreate.isRapidUpload) {
             updateTask(task.id) {
@@ -367,7 +490,6 @@ class TransferManager(
             return@withContext
         }
 
-        // Step 2: Upload chunks via superfile2
         val uploadedMd5s = mutableListOf<String>()
         var uploadedBytes = 0L
         resolver.openInputStream(uri)?.use { input ->
@@ -398,7 +520,6 @@ class TransferManager(
             }
         } ?: throw IOException("读取文件分片失败")
 
-        // Step 3: Commit / Merge file
         val finalBlockList = buildJsonArray {
             (if (uploadedMd5s.isNotEmpty()) uploadedMd5s else md5List).forEach {
                 add(JsonPrimitive(it))
