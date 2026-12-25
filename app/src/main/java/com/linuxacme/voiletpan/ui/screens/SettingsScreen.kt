@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.linuxacme.voiletpan.BuildConfig
 import com.linuxacme.voiletpan.data.model.AppSettings
+import com.linuxacme.voiletpan.data.model.HolidayThemeMode
 import com.linuxacme.voiletpan.data.model.ThemeMode
 import com.linuxacme.voiletpan.ui.components.formatBytes
 import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
@@ -224,6 +225,25 @@ fun SettingsScreen(viewModel: MainViewModel) {
                                 FilterChip(
                                     selected = settings.themeMode == mode,
                                     onClick = { viewModel.setThemeMode(mode) },
+                                    label = { Text(mode.label) }
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("🎄 圣诞节限定主题与图标", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = "每年 12 月 25 日自动切换圣诞配色、飘雪动效与圣诞云朵桌面图标",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HolidayThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = settings.holidayThemeMode == mode,
+                                    onClick = { viewModel.setHolidayThemeMode(mode) },
                                     label = { Text(mode.label) }
                                 )
                             }

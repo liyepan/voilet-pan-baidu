@@ -13,7 +13,9 @@ import com.linuxacme.voiletpan.data.model.FileCategory
 import com.linuxacme.voiletpan.data.model.FileItem
 import com.linuxacme.voiletpan.data.model.QuotaInfo
 import com.linuxacme.voiletpan.data.model.SortField
+import com.linuxacme.voiletpan.data.model.HolidayThemeMode
 import com.linuxacme.voiletpan.data.model.ThemeMode
+import com.linuxacme.voiletpan.ui.theme.HolidayThemeManager
 import com.linuxacme.voiletpan.data.model.TransferTask
 import com.linuxacme.voiletpan.data.storage.CacheManager
 import com.linuxacme.voiletpan.ui.components.formatBytes
@@ -451,6 +453,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDynamicColor(enabled: Boolean) {
         viewModelScope.launch { prefs.setDynamicColor(enabled) }
+    }
+
+    fun setHolidayThemeMode(mode: HolidayThemeMode) {
+        viewModelScope.launch {
+            prefs.setHolidayThemeMode(mode)
+            val active = HolidayThemeManager.isChristmasActiveNow(mode)
+            val flipped = HolidayThemeManager.syncLauncherIcon(app, active)
+            if (flipped) {
+                emitMessage("桌面图标将在几秒内刷新")
+            }
+        }
     }
 
     fun setThemeMode(mode: ThemeMode) {

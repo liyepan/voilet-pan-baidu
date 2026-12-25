@@ -27,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.linuxacme.voiletpan.data.model.TransferStatus
+import com.linuxacme.voiletpan.ui.components.SnowfallOverlay
 import com.linuxacme.voiletpan.ui.screens.FilesScreen
 import com.linuxacme.voiletpan.ui.screens.LoginScreen
 import com.linuxacme.voiletpan.ui.screens.SettingsScreen
@@ -36,7 +37,11 @@ import com.linuxacme.voiletpan.ui.screens.TransfersScreen
 import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
 
 @Composable
-fun VoiletPanRoot(viewModel: MainViewModel) {
+fun VoiletPanRoot(
+    viewModel: MainViewModel,
+    christmasActive: Boolean = false,
+    darkTheme: Boolean = false
+) {
     val creds by viewModel.credentials.collectAsState()
     val isAuthBusy by viewModel.isAuthBusy.collectAsState()
     val transfers by viewModel.transfers.collectAsState()
@@ -115,13 +120,16 @@ fun VoiletPanRoot(viewModel: MainViewModel) {
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
             when (selectedTab) {
-                0 -> FilesScreen(viewModel = viewModel)
+                0 -> FilesScreen(viewModel = viewModel, christmasActive = christmasActive)
                 1 -> SocialShareScreen(
                     viewModel = viewModel,
                     onOpenManualShare = viewModel::openManualShareSheet
                 )
                 2 -> TransfersScreen(viewModel = viewModel)
                 else -> SettingsScreen(viewModel = viewModel)
+            }
+            if (christmasActive) {
+                SnowfallOverlay(darkTheme = darkTheme)
             }
         }
     }

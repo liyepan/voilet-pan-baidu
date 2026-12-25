@@ -12,6 +12,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.linuxacme.voiletpan.data.model.ThemeMode
 import com.linuxacme.voiletpan.ui.VoiletPanRoot
+import com.linuxacme.voiletpan.ui.theme.HolidayThemeManager
 import com.linuxacme.voiletpan.ui.theme.VoiletPanTheme
 import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
 
@@ -29,11 +30,17 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
+            val christmasActive = HolidayThemeManager.isChristmasActiveNow(settings.holidayThemeMode)
             VoiletPanTheme(
                 darkTheme = darkTheme,
-                dynamicColor = settings.dynamicColor
+                dynamicColor = settings.dynamicColor,
+                christmasActive = christmasActive
             ) {
-                VoiletPanRoot(viewModel = viewModel)
+                VoiletPanRoot(
+                    viewModel = viewModel,
+                    christmasActive = christmasActive,
+                    darkTheme = darkTheme
+                )
             }
         }
     }

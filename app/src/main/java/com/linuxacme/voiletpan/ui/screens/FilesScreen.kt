@@ -98,7 +98,7 @@ import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilesScreen(viewModel: MainViewModel) {
+fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
     val state by viewModel.filesState.collectAsState()
     val settings by viewModel.settings.collectAsState()
 
@@ -155,16 +155,34 @@ fun FilesScreen(viewModel: MainViewModel) {
             } else {
                 TopAppBar(
                     title = {
-                        Text(
-                            text = when {
-                                state.isSearchActive -> "搜索：${state.searchQuery}"
-                                state.selectedCategory != FileCategory.ALL -> state.selectedCategory.label
-                                state.currentPath == "/" -> "全部文件"
-                                else -> state.currentPath.substringAfterLast('/')
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    state.isSearchActive -> "搜索：${state.searchQuery}"
+                                    state.selectedCategory != FileCategory.ALL -> state.selectedCategory.label
+                                    state.currentPath == "/" -> "全部文件"
+                                    else -> state.currentPath.substringAfterLast('/')
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (christmasActive) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(
+                                        text = "🎄 圣诞快乐",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                     },
                     navigationIcon = {
                         if (state.currentPath != "/" || state.isSearchActive || state.selectedCategory != FileCategory.ALL) {

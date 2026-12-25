@@ -57,14 +57,62 @@ private val VioletDarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFFCAC4D0)
 )
 
+private val ChristmasLightColors = lightColorScheme(
+    primary = Color(0xFFB91C1C),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFEE2E2),
+    onPrimaryContainer = Color(0xFF450A0A),
+    secondary = Color(0xFF15803D),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFDCFCE7),
+    onSecondaryContainer = Color(0xFF052E16),
+    tertiary = Color(0xFFB45309),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFEF3C7),
+    onTertiaryContainer = Color(0xFF451A03),
+    background = Color(0xFFFFFAF7),
+    onBackground = Color(0xFF1F1A18),
+    surface = Color(0xFFFFFAF7),
+    onSurface = Color(0xFF1F1A18),
+    surfaceContainerLow = Color(0xFFF8EFEA),
+    surfaceContainer = Color(0xFFF3E6DF),
+    surfaceVariant = Color(0xFFF0E4DE),
+    onSurfaceVariant = Color(0xFF52433E)
+)
+
+private val ChristmasDarkColors = darkColorScheme(
+    primary = Color(0xFFF87171),
+    onPrimary = Color(0xFF450A0A),
+    primaryContainer = Color(0xFF7F1D1D),
+    onPrimaryContainer = Color(0xFFFEE2E2),
+    secondary = Color(0xFF86EFAC),
+    onSecondary = Color(0xFF052E16),
+    secondaryContainer = Color(0xFF14532D),
+    onSecondaryContainer = Color(0xFFDCFCE7),
+    tertiary = Color(0xFFFCD34D),
+    onTertiary = Color(0xFF451A03),
+    tertiaryContainer = Color(0xFF78350F),
+    onTertiaryContainer = Color(0xFFFEF3C7),
+    background = Color(0xFF0E1714),
+    onBackground = Color(0xFFE7EFEA),
+    surface = Color(0xFF0E1714),
+    onSurface = Color(0xFFE7EFEA),
+    surfaceContainerLow = Color(0xFF15221E),
+    surfaceContainer = Color(0xFF1B2B26),
+    surfaceVariant = Color(0xFF283B35),
+    onSurfaceVariant = Color(0xFFB8CCC3)
+)
+
 @Composable
 fun VoiletPanTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
+    christmasActive: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
     val colorScheme = when {
+        christmasActive -> if (darkTheme) ChristmasDarkColors else ChristmasLightColors
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }

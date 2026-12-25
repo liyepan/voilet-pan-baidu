@@ -129,6 +129,12 @@ enum class FileCategory(val apiValue: Int?, val label: String) {
     APP_ARCHIVE(5, "应用/其他")
 }
 
+enum class HolidayThemeMode(val label: String) {
+    AUTO("自动（12/25）"),
+    ALWAYS_CHRISTMAS("始终开启"),
+    OFF("关闭")
+}
+
 enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"),
     LIGHT("浅色"),
@@ -143,7 +149,8 @@ data class AppSettings(
     val isGridView: Boolean = false,
     val sortField: SortField = SortField.NAME,
     val sortDesc: Boolean = false,
-    val clipboardAutoCapture: Boolean = true
+    val clipboardAutoCapture: Boolean = true,
+    val holidayThemeMode: HolidayThemeMode = HolidayThemeMode.AUTO
 ) {
     companion object {
         const val DEFAULT_MOBILE_UA =

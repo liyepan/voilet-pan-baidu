@@ -12,6 +12,7 @@ import androidx.security.crypto.MasterKey
 import com.linuxacme.voiletpan.data.model.AppSettings
 import com.linuxacme.voiletpan.data.model.BaiduAuthCredentials
 import com.linuxacme.voiletpan.data.model.SortField
+import com.linuxacme.voiletpan.data.model.HolidayThemeMode
 import com.linuxacme.voiletpan.data.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +58,10 @@ class PreferencesRepository(private val context: Context) {
                 SortField.valueOf(prefs[KEY_SORT_FIELD] ?: SortField.NAME.name)
             }.getOrDefault(SortField.NAME),
             sortDesc = prefs[KEY_SORT_DESC] ?: false,
-            clipboardAutoCapture = prefs[KEY_CLIPBOARD_AUTO_CAPTURE] ?: true
+            clipboardAutoCapture = prefs[KEY_CLIPBOARD_AUTO_CAPTURE] ?: true,
+            holidayThemeMode = runCatching {
+                HolidayThemeMode.valueOf(prefs[KEY_HOLIDAY_THEME_MODE] ?: HolidayThemeMode.AUTO.name)
+            }.getOrDefault(HolidayThemeMode.AUTO)
         )
     }
 
@@ -115,6 +119,10 @@ class PreferencesRepository(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_GRID_VIEW] = isGrid }
     }
 
+    suspend fun setHolidayThemeMode(mode: HolidayThemeMode) {
+        context.settingsDataStore.edit { it[KEY_HOLIDAY_THEME_MODE] = mode.name }
+    }
+
     suspend fun setClipboardAutoCapture(enabled: Boolean) {
         context.settingsDataStore.edit { it[KEY_CLIPBOARD_AUTO_CAPTURE] = enabled }
     }
@@ -145,5 +153,6 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_SORT_FIELD = stringPreferencesKey("sort_field")
         private val KEY_SORT_DESC = booleanPreferencesKey("sort_desc")
         private val KEY_CLIPBOARD_AUTO_CAPTURE = booleanPreferencesKey("clipboard_auto_capture")
+        private val KEY_HOLIDAY_THEME_MODE = stringPreferencesKey("holiday_theme_mode")
     }
 }
