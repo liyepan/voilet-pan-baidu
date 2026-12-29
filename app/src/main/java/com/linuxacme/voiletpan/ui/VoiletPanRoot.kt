@@ -126,7 +126,7 @@ fun VoiletPanRoot(
                     onOpenManualShare = viewModel::openManualShareSheet
                 )
                 2 -> TransfersScreen(viewModel = viewModel)
-                else -> SettingsScreen(viewModel = viewModel)
+                else -> SettingsScreen(viewModel = viewModel, christmasActive = christmasActive)
             }
             if (christmasActive) {
                 SnowfallOverlay(darkTheme = darkTheme)

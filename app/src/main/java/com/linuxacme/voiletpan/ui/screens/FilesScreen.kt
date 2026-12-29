@@ -32,6 +32,8 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -72,6 +74,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.linuxacme.voiletpan.ui.components.EmptyStateView
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -104,7 +109,8 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
 
     var showSearchBar by remember { mutableStateOf(false) }
     var searchInput by remember { mutableStateOf("") }
-    var showSortMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     var showFabMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var sheetItem by remember { mutableStateOf<FileItem?>(null) }
@@ -125,6 +131,7 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
     }
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             if (state.isMultiSelectMode) {
                 TopAppBar(
@@ -154,6 +161,7 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                 )
             } else {
                 TopAppBar(
+                    scrollBehavior = scrollBehavior,
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -167,7 +175,8 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                                     else -> state.currentPath.substringAfterLast('/')
                                 },
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (christmasActive) {
                                 Surface(
@@ -178,7 +187,9 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                                         text = "🎄 圣诞快乐",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }
@@ -192,26 +203,39 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                         }
                     },
                     actions = {
-                        IconButton(onClick = viewModel::openManualShareSheet) {
-                            Icon(Icons.Rounded.AddLink, contentDescription = "解析分享链接")
-                        }
                         IconButton(onClick = { showSearchBar = !showSearchBar }) {
                             Icon(Icons.Rounded.Search, contentDescription = "搜索")
                         }
-                        IconButton(onClick = viewModel::toggleGridView) {
-                            Icon(
-                                imageVector = if (settings.isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                                contentDescription = "切换视图"
-                            )
-                        }
                         Box {
-                            IconButton(onClick = { showSortMenu = true }) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "排序")
+                            IconButton(onClick = { showOverflowMenu = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "更多选项")
                             }
                             DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false }
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("解析分享链接") },
+                                    leadingIcon = { Icon(Icons.Rounded.AddLink, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.openManualShareSheet()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (settings.isGridView) "切换为列表视图" else "切换为网格视图") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (settings.isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.toggleGridView()
+                                    }
+                                )
+                                HorizontalDivider()
                                 SortField.entries.forEach { field ->
                                     val selected = settings.sortField == field
                                     DropdownMenuItem(
@@ -219,8 +243,11 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                                             val dirArrow = if (selected) (if (settings.sortDesc) " ↓" else " ↑") else ""
                                             Text(field.label + dirArrow)
                                         },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null)
+                                        },
                                         onClick = {
-                                            showSortMenu = false
+                                            showOverflowMenu = false
                                             val nextDesc = if (selected) !settings.sortDesc else (field == SortField.TIME)
                                             viewModel.setSort(field, nextDesc)
                                         }
@@ -256,7 +283,11 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                             Icon(Icons.Rounded.UploadFile, contentDescription = "上传文件")
                         }
                     }
-                    FloatingActionButton(onClick = { showFabMenu = !showFabMenu }) {
+                    FloatingActionButton(
+                        onClick = { showFabMenu = !showFabMenu },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
                         Icon(
                             imageVector = if (showFabMenu) Icons.Rounded.Close else Icons.Rounded.Add,
                             contentDescription = "操作"
@@ -349,8 +380,8 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                 }
             }
 
-            // Breadcrumb path bar (when browsing directories)
-            if (!state.isSearchActive && state.selectedCategory == FileCategory.ALL) {
+            // Breadcrumb path bar (only shown inside subfolders to avoid duplicating root title)
+            if (!state.isSearchActive && state.selectedCategory == FileCategory.ALL && state.currentPath != "/") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -388,32 +419,26 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
             ) {
                 when {
                     state.errorMessage != null && state.files.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(24.dp)
-                            ) {
-                                Text(
-                                    text = state.errorMessage ?: "加载失败",
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                Button(onClick = viewModel::refreshCurrentView) { Text("重试") }
-                            }
-                        }
+                        EmptyStateView(
+                            icon = Icons.Rounded.ErrorOutline,
+                            title = "加载失败",
+                            subtitle = state.errorMessage,
+                            isError = true,
+                            actionLabel = "重试",
+                            onAction = viewModel::refreshCurrentView
+                        )
                     }
                     !state.isLoading && state.files.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "当前目录为空",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        EmptyStateView(
+                            icon = Icons.Rounded.FolderOpen,
+                            title = "当前目录为空",
+                            subtitle = "点击右下角按钮可上传文件或新建文件夹"
+                        )
                     }
                     settings.isGridView -> {
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = 112.dp),
-                            contentPadding = PaddingValues(12.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
@@ -437,7 +462,10 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                         }
                     }
                     else -> {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 88.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
                             items(state.files, key = { it.path }) { item ->
                                 FileListRow(
                                     item = item,

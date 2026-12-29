@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Group
@@ -45,6 +47,9 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.linuxacme.voiletpan.ui.components.EmptyStateView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -87,23 +92,28 @@ fun SocialShareScreen(
     val subscriptions by viewModel.subscriptions.collectAsState()
     val groups by viewModel.groups.collectAsState()
     val friends by viewModel.friends.collectAsState()
-    val isSocialLoading by viewModel.isSocialLoading.collectAsState()
+    val groupsLoading by viewModel.groupsLoading.collectAsState()
+    val groupsError by viewModel.groupsError.collectAsState()
+    val friendsLoading by viewModel.friendsLoading.collectAsState()
+    val friendsError by viewModel.friendsError.collectAsState()
     val currentPanDir = viewModel.filesState.collectAsState().value.currentPath
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     var editingSubTarget by remember { mutableStateOf<ShareSubscription?>(null) }
     var activeGroup by remember { mutableStateOf<BaiduGroup?>(null) }
     var activeFriend by remember { mutableStateOf<BaiduFriend?>(null) }
 
-    LaunchedEffect(subTab) {
-        when (subTab) {
-            1 -> if (groups.isEmpty()) viewModel.loadGroups()
-            2 -> if (friends.isEmpty()) viewModel.loadFriends()
-        }
+    // Preload groups and friends when entering the Share tab so tab counts are accurate immediately
+    LaunchedEffect(Unit) {
+        if (groups.isEmpty() && !groupsLoading) viewModel.loadGroups()
+        if (friends.isEmpty() && !friendsLoading) viewModel.loadFriends()
     }
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             TopAppBar(
+                scrollBehavior = scrollBehavior,
                 title = { Text("分享与群组") },
                 actions = {
                     IconButton(onClick = onOpenManualShare) {
@@ -138,6 +148,7 @@ fun SocialShareScreen(
             when (subTab) {
                 0 -> SubscriptionsTabContent(
                     subscriptions = subscriptions,
+                    onOpenManualShare = onOpenManualShare,
                     onToggle = viewModel::setSubscriptionEnabled,
                     onSyncOne = viewModel::syncSubscription,
                     onChangeTarget = { editingSubTarget = it },
@@ -145,12 +156,16 @@ fun SocialShareScreen(
                 )
                 1 -> GroupsTabContent(
                     groups = groups,
-                    isLoading = isSocialLoading,
+                    isLoading = groupsLoading,
+                    errorMsg = groupsError,
+                    onRetry = viewModel::loadGroups,
                     onClickGroup = { activeGroup = it }
                 )
                 2 -> FriendsTabContent(
                     friends = friends,
-                    isLoading = isSocialLoading,
+                    isLoading = friendsLoading,
+                    errorMsg = friendsError,
+                    onRetry = viewModel::loadFriends,
                     onClickFriend = { activeFriend = it }
                 )
             }
@@ -198,19 +213,20 @@ fun SocialShareScreen(
 @Composable
 private fun SubscriptionsTabContent(
     subscriptions: List<ShareSubscription>,
+    onOpenManualShare: () -> Unit,
     onToggle: (String, Boolean) -> Unit,
     onSyncOne: (ShareSubscription) -> Unit,
     onChangeTarget: (ShareSubscription) -> Unit,
     onDelete: (String) -> Unit
 ) {
     if (subscriptions.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = "暂无订阅分享\n复制百度网盘分享链接或点右上角添加并勾选订阅",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
+        EmptyStateView(
+            icon = Icons.Rounded.BookmarkBorder,
+            title = "暂无订阅分享",
+            subtitle = "复制百度网盘分享链接，或手动解析并勾选订阅以自动转存新增文件",
+            actionLabel = "解析分享链接",
+            onAction = onOpenManualShare
+        )
         return
     }
     LazyColumn(
@@ -290,15 +306,29 @@ private fun SubscriptionsTabContent(
 private fun GroupsTabContent(
     groups: List<BaiduGroup>,
     isLoading: Boolean,
+    errorMsg: String?,
+    onRetry: () -> Unit,
     onClickGroup: (BaiduGroup) -> Unit
 ) {
     when {
         isLoading && groups.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        groups.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("暂无加入的群组", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        errorMsg != null && groups.isEmpty() -> EmptyStateView(
+            icon = Icons.Rounded.ErrorOutline,
+            title = "加载群组失败",
+            subtitle = errorMsg,
+            isError = true,
+            actionLabel = "重试",
+            onAction = onRetry
+        )
+        groups.isEmpty() -> EmptyStateView(
+            icon = Icons.Rounded.Group,
+            title = "暂无加入的群组",
+            subtitle = "加入百度网盘群组后可在此浏览并转存群分享文件",
+            actionLabel = "刷新",
+            onAction = onRetry
+        )
         else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(groups, key = { it.gid }) { group ->
                 ListItem(
@@ -338,15 +368,29 @@ private fun GroupsTabContent(
 private fun FriendsTabContent(
     friends: List<BaiduFriend>,
     isLoading: Boolean,
+    errorMsg: String?,
+    onRetry: () -> Unit,
     onClickFriend: (BaiduFriend) -> Unit
 ) {
     when {
         isLoading && friends.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        friends.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("暂无好友列表", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        errorMsg != null && friends.isEmpty() -> EmptyStateView(
+            icon = Icons.Rounded.ErrorOutline,
+            title = "加载好友失败",
+            subtitle = errorMsg,
+            isError = true,
+            actionLabel = "重试",
+            onAction = onRetry
+        )
+        friends.isEmpty() -> EmptyStateView(
+            icon = Icons.Rounded.Person,
+            title = "暂无好友",
+            subtitle = "添加百度网盘好友后可在此查看并转存好友分享的文件",
+            actionLabel = "刷新",
+            onAction = onRetry
+        )
         else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(friends, key = { it.uk }) { friend ->
                 ListItem(

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -38,6 +39,9 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.linuxacme.voiletpan.ui.components.EmptyStateView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,6 +69,7 @@ fun TransfersScreen(viewModel: MainViewModel) {
     var deleteDialogTask by remember { mutableStateOf<TransferTask?>(null) }
     var deleteLocalChecked by remember { mutableStateOf(false) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     val filtered = remember(tasks, filterTab) {
         when (filterTab) {
@@ -75,8 +80,10 @@ fun TransfersScreen(viewModel: MainViewModel) {
     }
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             TopAppBar(
+                scrollBehavior = scrollBehavior,
                 title = { Text("传输列表") },
                 actions = {
                     if (tasks.isNotEmpty()) {
@@ -111,12 +118,11 @@ fun TransfersScreen(viewModel: MainViewModel) {
             }
 
             if (filtered.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "暂无传输任务",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                EmptyStateView(
+                    icon = Icons.Rounded.SwapVert,
+                    title = "暂无传输任务",
+                    subtitle = "在文件页选择文件或文件夹即可开始下载或上传"
+                )
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(12.dp),

@@ -2,6 +2,8 @@ package com.linuxacme.voiletpan.ui.screens
 
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,14 +36,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,9 +71,9 @@ import com.linuxacme.voiletpan.ui.components.formatBytes
 import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(viewModel: MainViewModel) {
+fun SettingsScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
     val creds by viewModel.credentials.collectAsState()
     val quota by viewModel.quota.collectAsState()
     val settings by viewModel.settings.collectAsState()
@@ -80,10 +87,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
     var showUaDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             TopAppBar(
+                scrollBehavior = scrollBehavior,
                 title = { Text("设置") },
                 actions = {
                     IconButton(onClick = viewModel::refreshAccountAndFiles) {
@@ -154,6 +164,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
 
                     LinearProgressIndicator(
                         progress = { quota.usageRatio },
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -206,11 +218,18 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             headlineContent = { Text("Material You 动态取色") },
-                            supportingContent = { Text("跟随系统壁纸主题色") },
+                            supportingContent = {
+                                Text(
+                                    if (christmasActive) "当前已被圣诞限定主题覆盖，关闭圣诞主题后恢复"
+                                    else "跟随系统壁纸主题色"
+                                )
+                            },
                             trailingContent = {
                                 Switch(
-                                    checked = settings.dynamicColor,
+                                    checked = settings.dynamicColor && !christmasActive,
+                                    enabled = !christmasActive,
                                     onCheckedChange = viewModel::setDynamicColor
                                 )
                             }
@@ -239,7 +258,10 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             HolidayThemeMode.entries.forEach { mode ->
                                 FilterChip(
                                     selected = settings.holidayThemeMode == mode,
@@ -275,10 +297,14 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         value = settings.downloadConcurrency.toFloat(),
                         onValueChange = { viewModel.setDownloadConcurrency(it.roundToInt()) },
                         valueRange = 1f..6f,
-                        steps = 4
+                        steps = 4,
+                        colors = SliderDefaults.colors(
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
                     )
                     HorizontalDivider()
                     ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text("自动捕获剪贴板分享链接") },
                         supportingContent = { Text("切回应用时自动识别百度网盘分享链接并弹出转存") },
                         trailingContent = {
@@ -320,6 +346,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     headlineContent = { Text("清理应用缓存与临时文件") },
                     supportingContent = { Text("当前占用：${formatBytes(cacheSizeBytes)}（含缩略图缓存及未完成临时文件）") },
                     trailingContent = {

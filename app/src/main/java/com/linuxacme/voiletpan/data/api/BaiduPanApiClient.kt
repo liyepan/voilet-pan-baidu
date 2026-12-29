@@ -901,7 +901,14 @@ class BaiduPanApiClient {
         creds: BaiduAuthCredentials,
         webUa: String = AppSettings.DEFAULT_WEB_UA
     ): List<BaiduGroup> = withContext(Dispatchers.IO) {
-        val url = "https://pan.baidu.com/mbox/group/list?start=0&limit=50&clienttype=0&app_id=250528&web=1"
+        val url = "https://pan.baidu.com/mbox/group/list".toHttpUrl().newBuilder()
+            .addQueryParameter("start", "0")
+            .addQueryParameter("limit", "50")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .apply { if (creds.bdstoken.isNotBlank()) addQueryParameter("bdstoken", creds.bdstoken) }
+            .build()
         val req = Request.Builder()
             .url(url)
             .header("Cookie", creds.cookieHeader())
@@ -914,17 +921,22 @@ class BaiduPanApiClient {
         val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
         if (errno != 0) throw IOException("获取群组列表失败 (errno=$errno)")
 
-        val records = root["records"] as? JsonArray ?: return@withContext emptyList()
+        val records = (root["records"] as? JsonArray)
+            ?: ((root["records"] as? JsonObject)?.get("group_list") as? JsonArray)
+            ?: (root["group_list"] as? JsonArray)
+            ?: return@withContext emptyList()
         records.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val gid = obj["gid"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val gid = obj["gid"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val name = obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-                ?: obj["uname"]?.jsonPrimitive?.content
+                ?: obj["gname"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                ?: obj["uname"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                 ?: "群组 $gid"
             val avatar = obj["avatar"]?.jsonPrimitive?.content
                 ?: (obj["photo_info"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonObject)?.get("avatar_url")?.jsonPrimitive?.content }
                 ?: ""
             val count = obj["member_count"]?.jsonPrimitive?.intOrNull
+                ?: obj["user_num"]?.jsonPrimitive?.intOrNull
                 ?: (obj["photo_info"] as? JsonArray)?.size
                 ?: 0
             BaiduGroup(gid = gid, name = name, avatarUrl = avatar, memberCount = count)
@@ -935,7 +947,14 @@ class BaiduPanApiClient {
         creds: BaiduAuthCredentials,
         webUa: String = AppSettings.DEFAULT_WEB_UA
     ): List<BaiduFriend> = withContext(Dispatchers.IO) {
-        val url = "https://pan.baidu.com/mbox/relation/getfollowlist?start=0&limit=100&clienttype=0&app_id=250528&web=1"
+        val url = "https://pan.baidu.com/mbox/relation/getfollowlist".toHttpUrl().newBuilder()
+            .addQueryParameter("start", "0")
+            .addQueryParameter("limit", "100")
+            .addQueryParameter("clienttype", "0")
+            .addQueryParameter("app_id", "250528")
+            .addQueryParameter("web", "1")
+            .apply { if (creds.bdstoken.isNotBlank()) addQueryParameter("bdstoken", creds.bdstoken) }
+            .build()
         val req = Request.Builder()
             .url(url)
             .header("Cookie", creds.cookieHeader())
@@ -948,7 +967,10 @@ class BaiduPanApiClient {
         val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
         if (errno != 0) throw IOException("获取好友列表失败 (errno=$errno)")
 
-        val records = root["records"] as? JsonArray ?: return@withContext emptyList()
+        val records = (root["records"] as? JsonArray)
+            ?: ((root["records"] as? JsonObject)?.get("follow_list") as? JsonArray)
+            ?: (root["follow_list"] as? JsonArray)
+            ?: return@withContext emptyList()
         records.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val uk = obj["uk"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null

@@ -58,36 +58,38 @@ private val VioletDarkColors = darkColorScheme(
 )
 
 private val ChristmasLightColors = lightColorScheme(
-    primary = Color(0xFFB91C1C),
+    primary = Color(0xFFB31E22),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFFEE2E2),
-    onPrimaryContainer = Color(0xFF450A0A),
-    secondary = Color(0xFF15803D),
+    primaryContainer = Color(0xFFFCE4E4),
+    onPrimaryContainer = Color(0xFF5A0E10),
+    secondary = Color(0xFF1F6A43),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFDCFCE7),
-    onSecondaryContainer = Color(0xFF052E16),
-    tertiary = Color(0xFFB45309),
+    secondaryContainer = Color(0xFFE1F0E7),
+    onSecondaryContainer = Color(0xFF0E3922),
+    tertiary = Color(0xFFA16207),
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFFEF3C7),
     onTertiaryContainer = Color(0xFF451A03),
-    background = Color(0xFFFFFAF7),
+    background = Color(0xFFFFFBF8),
     onBackground = Color(0xFF1F1A18),
-    surface = Color(0xFFFFFAF7),
+    surface = Color(0xFFFFFBF8),
     onSurface = Color(0xFF1F1A18),
-    surfaceContainerLow = Color(0xFFF8EFEA),
-    surfaceContainer = Color(0xFFF3E6DF),
-    surfaceVariant = Color(0xFFF0E4DE),
-    onSurfaceVariant = Color(0xFF52433E)
+    surfaceContainerLow = Color(0xFFF7F0EB),
+    surfaceContainer = Color(0xFFF2E8E2),
+    surfaceContainerHigh = Color(0xFFECE0D9),
+    surfaceVariant = Color(0xFFEBE0DA),
+    onSurfaceVariant = Color(0xFF554640),
+    outlineVariant = Color(0xFFE0D2CB)
 )
 
 private val ChristmasDarkColors = darkColorScheme(
     primary = Color(0xFFF87171),
-    onPrimary = Color(0xFF450A0A),
+    onPrimary = Color(0xFF4A0A0A),
     primaryContainer = Color(0xFF7F1D1D),
     onPrimaryContainer = Color(0xFFFEE2E2),
     secondary = Color(0xFF86EFAC),
     onSecondary = Color(0xFF052E16),
-    secondaryContainer = Color(0xFF14532D),
+    secondaryContainer = Color(0xFF164A2C),
     onSecondaryContainer = Color(0xFFDCFCE7),
     tertiary = Color(0xFFFCD34D),
     onTertiary = Color(0xFF451A03),
@@ -99,8 +101,10 @@ private val ChristmasDarkColors = darkColorScheme(
     onSurface = Color(0xFFE7EFEA),
     surfaceContainerLow = Color(0xFF15221E),
     surfaceContainer = Color(0xFF1B2B26),
+    surfaceContainerHigh = Color(0xFF22352F),
     surfaceVariant = Color(0xFF283B35),
-    onSurfaceVariant = Color(0xFFB8CCC3)
+    onSurfaceVariant = Color(0xFFB8CCC3),
+    outlineVariant = Color(0xFF324740)
 )
 
 @Composable

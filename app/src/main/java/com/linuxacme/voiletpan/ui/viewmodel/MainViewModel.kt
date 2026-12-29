@@ -519,8 +519,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _friends = MutableStateFlow<List<com.linuxacme.voiletpan.data.model.BaiduFriend>>(emptyList())
     val friends: StateFlow<List<com.linuxacme.voiletpan.data.model.BaiduFriend>> = _friends.asStateFlow()
 
-    private val _isSocialLoading = MutableStateFlow(false)
-    val isSocialLoading: StateFlow<Boolean> = _isSocialLoading.asStateFlow()
+    private val _groupsLoading = MutableStateFlow(false)
+    val groupsLoading: StateFlow<Boolean> = _groupsLoading.asStateFlow()
+
+    private val _groupsError = MutableStateFlow<String?>(null)
+    val groupsError: StateFlow<String?> = _groupsError.asStateFlow()
+
+    private val _friendsLoading = MutableStateFlow(false)
+    val friendsLoading: StateFlow<Boolean> = _friendsLoading.asStateFlow()
+
+    private val _friendsError = MutableStateFlow<String?>(null)
+    val friendsError: StateFlow<String?> = _friendsError.asStateFlow()
 
     fun setClipboardAutoCapture(enabled: Boolean) {
         viewModelScope.launch { prefs.setClipboardAutoCapture(enabled) }
@@ -695,13 +704,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadGroups() {
         viewModelScope.launch {
             if (!credentials.value.isLoggedIn) return@launch
-            _isSocialLoading.value = true
+            _groupsLoading.value = true
+            _groupsError.value = null
             try {
                 _groups.value = api.listGroups(credentials.value)
             } catch (e: Exception) {
-                emitMessage("加载群组失败：${e.message}")
+                _groupsError.value = e.message ?: "加载群组失败"
             } finally {
-                _isSocialLoading.value = false
+                _groupsLoading.value = false
             }
         }
     }
@@ -709,13 +719,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadFriends() {
         viewModelScope.launch {
             if (!credentials.value.isLoggedIn) return@launch
-            _isSocialLoading.value = true
+            _friendsLoading.value = true
+            _friendsError.value = null
             try {
                 _friends.value = api.listFriends(credentials.value)
             } catch (e: Exception) {
-                emitMessage("加载好友失败：${e.message}")
+                _friendsError.value = e.message ?: "加载好友失败"
             } finally {
-                _isSocialLoading.value = false
+                _friendsLoading.value = false
             }
         }
     }
