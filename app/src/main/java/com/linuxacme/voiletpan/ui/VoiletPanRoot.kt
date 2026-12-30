@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -50,6 +51,7 @@ fun VoiletPanRoot(
     val currentPanDir = viewModel.filesState.collectAsState().value.currentPath
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var isListScrolling by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
@@ -120,7 +122,11 @@ fun VoiletPanRoot(
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
             when (selectedTab) {
-                0 -> FilesScreen(viewModel = viewModel, christmasActive = christmasActive)
+                0 -> FilesScreen(
+                    viewModel = viewModel,
+                    christmasActive = christmasActive,
+                    onScrollingChanged = { isListScrolling = it }
+                )
                 1 -> SocialShareScreen(
                     viewModel = viewModel,
                     onOpenManualShare = viewModel::openManualShareSheet
@@ -129,7 +135,7 @@ fun VoiletPanRoot(
                 else -> SettingsScreen(viewModel = viewModel, christmasActive = christmasActive)
             }
             if (christmasActive) {
-                SnowfallOverlay(darkTheme = darkTheme)
+                SnowfallOverlay(darkTheme = darkTheme, paused = isListScrolling)
             }
         }
     }

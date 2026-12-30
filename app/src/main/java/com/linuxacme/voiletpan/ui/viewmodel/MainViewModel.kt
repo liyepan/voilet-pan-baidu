@@ -37,6 +37,8 @@ data class ClipboardOperation(
 
 data class FilesUiState(
     val currentPath: String = "/",
+    val loadedPath: String = "",
+    val navigationGeneration: Long = 0L,
     val files: List<FileItem> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
@@ -66,6 +68,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = app.preferencesRepository
     private val api = app.apiClient
     private val transferManager = app.transferManager
+    private val scrollStore = DirectoryScrollStore()
+
+    fun saveDirectoryScroll(path: String, index: Int, offset: Int) {
+        scrollStore.save(path, index, offset)
+    }
+
+    fun getSavedScrollPosition(path: String): ScrollPosition =
+        scrollStore.get(path)
 
     val credentials: StateFlow<BaiduAuthCredentials> = prefs.credentials
     val settings: StateFlow<AppSettings> = prefs.settingsFlow.stateIn(
@@ -132,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
         }
+        scrollStore.clear()
         _quota.value = QuotaInfo()
         _filesState.value = FilesUiState()
         emitMessage("已退出登录")
@@ -171,10 +182,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadDirectory(path: String) {
+    fun loadDirectory(path: String, resetScroll: Boolean = false) {
+        if (resetScroll) {
+            scrollStore.clear(path)
+        }
         _filesState.update {
             it.copy(
                 currentPath = path,
+                navigationGeneration = it.navigationGeneration + 1L,
                 selectedCategory = FileCategory.ALL,
                 isSearchActive = false,
                 searchQuery = "",
@@ -199,8 +214,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
         if (state.currentPath == "/" || state.currentPath.isBlank()) return false
+        scrollStore.clear(state.currentPath)
         val parent = state.currentPath.substringBeforeLast('/', "").ifBlank { "/" }
-        loadDirectory(parent)
+        loadDirectory(parent, resetScroll = false)
         return true
     }
 
@@ -208,6 +224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _filesState.update {
             it.copy(
                 selectedCategory = category,
+                navigationGeneration = it.navigationGeneration + 1L,
                 isSearchActive = false,
                 searchQuery = "",
                 selectedPaths = emptySet()
@@ -226,6 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 searchQuery = trimmed,
                 isSearchActive = true,
+                navigationGeneration = it.navigationGeneration + 1L,
                 selectedPaths = emptySet()
             )
         }
@@ -234,7 +252,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSearch() {
         _filesState.update {
-            it.copy(searchQuery = "", isSearchActive = false, selectedPaths = emptySet())
+            it.copy(
+                searchQuery = "",
+                isSearchActive = false,
+                navigationGeneration = it.navigationGeneration + 1L,
+                selectedPaths = emptySet()
+            )
         }
         refreshCurrentView()
     }
@@ -244,32 +267,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val creds = credentials.value
             if (!creds.isLoggedIn) return@launch
             val state = _filesState.value
+            val requestPath = state.currentPath
+            val requestCategory = state.selectedCategory
+            val requestSearchActive = state.isSearchActive
+            val requestSearchQuery = state.searchQuery
             val currentSettings = settings.value
             _filesState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 val items = when {
-                    state.isSearchActive && state.searchQuery.isNotBlank() ->
-                        api.searchFiles(creds, state.searchQuery)
-                    state.selectedCategory != FileCategory.ALL && state.selectedCategory.apiValue != null ->
+                    requestSearchActive && requestSearchQuery.isNotBlank() ->
+                        api.searchFiles(creds, requestSearchQuery)
+                    requestCategory != FileCategory.ALL && requestCategory.apiValue != null ->
                         api.listCategory(
                             creds = creds,
-                            category = state.selectedCategory.apiValue,
+                            category = requestCategory.apiValue,
                             order = currentSettings.sortField,
                             desc = currentSettings.sortDesc
                         )
                     else ->
                         api.listFiles(
                             creds = creds,
-                            dir = state.currentPath,
+                            dir = requestPath,
                             order = currentSettings.sortField,
                             desc = currentSettings.sortDesc,
                             mobileUa = currentSettings.customUserAgent
                         )
                 }
-                _filesState.update { it.copy(files = items, isLoading = false, errorMessage = null) }
+                _filesState.update { latest ->
+                    val sameTarget = latest.currentPath == requestPath &&
+                        latest.selectedCategory == requestCategory &&
+                        latest.isSearchActive == requestSearchActive &&
+                        latest.searchQuery == requestSearchQuery
+                    if (!sameTarget) {
+                        latest
+                    } else {
+                        latest.copy(
+                            files = items,
+                            loadedPath = requestPath,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                }
             } catch (e: Exception) {
-                _filesState.update {
-                    it.copy(isLoading = false, errorMessage = e.message ?: "加载文件列表失败")
+                _filesState.update { latest ->
+                    if (latest.currentPath != requestPath) latest
+                    else latest.copy(isLoading = false, errorMessage = e.message ?: "加载文件列表失败")
                 }
             }
         }

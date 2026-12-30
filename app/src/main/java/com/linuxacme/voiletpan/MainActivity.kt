@@ -2,6 +2,7 @@ package com.linuxacme.voiletpan
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestHighestRefreshRate()
         setContent {
             val settings by viewModel.settings.collectAsState()
             val darkTheme = when (settings.themeMode) {
@@ -45,10 +47,57 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        requestHighestRefreshRate()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            requestHighestRefreshRate()
             checkClipboardForShareLink()
+        }
+    }
+
+    /**
+     * Explicitly requests the highest refresh-rate Display.Mode matching the current physical
+     * resolution so LTPO/VRR governors (e.g. Honor MagicOS in dark mode) do not cap the window at 60Hz.
+     */
+    private fun requestHighestRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+
+            val currentMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+
+            val params = window.attributes
+            var changed = false
+            if (params.preferredDisplayModeId != bestMode.modeId) {
+                params.preferredDisplayModeId = bestMode.modeId
+                changed = true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                params.preferredRefreshRate != bestMode.refreshRate
+            ) {
+                params.preferredRefreshRate = bestMode.refreshRate
+                changed = true
+            }
+            if (changed) {
+                window.attributes = params
+            }
         }
     }
 

@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -79,9 +81,13 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.linuxacme.voiletpan.ui.components.EmptyStateView
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,6 +99,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.linuxacme.voiletpan.data.model.FileCategory
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.linuxacme.voiletpan.data.model.FileItem
 import com.linuxacme.voiletpan.data.model.SortField
 import com.linuxacme.voiletpan.ui.components.fileIconFor
@@ -103,7 +110,11 @@ import com.linuxacme.voiletpan.ui.viewmodel.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
+fun FilesScreen(
+    viewModel: MainViewModel,
+    christmasActive: Boolean = false,
+    onScrollingChanged: (Boolean) -> Unit = {}
+) {
     val state by viewModel.filesState.collectAsState()
     val settings by viewModel.settings.collectAsState()
 
@@ -111,6 +122,79 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
     var searchInput by remember { mutableStateOf("") }
     var showOverflowMenu by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    var restoredGeneration by remember { mutableLongStateOf(-1L) }
+
+    // Pause ambient snowfall while scrolling so VRR/LTPO stays at max refresh rate
+    LaunchedEffect(listState, gridState, settings.isGridView) {
+        snapshotFlow {
+            if (settings.isGridView) gridState.isScrollInProgress else listState.isScrollInProgress
+        }.distinctUntilChanged().collect { scrolling ->
+            onScrollingChanged(scrolling)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { onScrollingChanged(false) }
+    }
+
+    // Restore scroll position after navigation completes (never jump during same-folder refreshes)
+    LaunchedEffect(
+        state.navigationGeneration,
+        state.loadedPath,
+        state.isLoading,
+        settings.isGridView
+    ) {
+        if (state.isLoading) return@LaunchedEffect
+        if (state.loadedPath != state.currentPath) return@LaunchedEffect
+        if (restoredGeneration == state.navigationGeneration) return@LaunchedEffect
+
+        val isDirectoryMode = !state.isSearchActive && state.selectedCategory == FileCategory.ALL
+        val target = if (isDirectoryMode) {
+            viewModel.getSavedScrollPosition(state.currentPath)
+        } else {
+            com.linuxacme.voiletpan.ui.viewmodel.ScrollPosition(0, 0)
+        }
+        val maxIndex = (state.files.lastIndex).coerceAtLeast(0)
+        val clampedIndex = target.index.coerceIn(0, maxIndex)
+        val clampedOffset = if (clampedIndex == target.index) target.offset else 0
+
+        if (settings.isGridView) {
+            gridState.scrollToItem(clampedIndex, clampedOffset)
+        } else {
+            listState.scrollToItem(clampedIndex, clampedOffset)
+        }
+        restoredGeneration = state.navigationGeneration
+    }
+
+    // Continuously record directory scroll position once the current folder has settled
+    LaunchedEffect(
+        listState,
+        gridState,
+        settings.isGridView,
+        state.currentPath,
+        state.loadedPath,
+        state.isLoading,
+        state.isSearchActive,
+        state.selectedCategory,
+        state.navigationGeneration,
+        restoredGeneration
+    ) {
+        val isDirectoryMode = !state.isSearchActive && state.selectedCategory == FileCategory.ALL
+        if (!isDirectoryMode || state.isLoading || state.loadedPath != state.currentPath) return@LaunchedEffect
+        if (restoredGeneration != state.navigationGeneration) return@LaunchedEffect
+
+        val pathToRecord = state.currentPath
+        snapshotFlow {
+            if (settings.isGridView) {
+                gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+            } else {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }
+        }.distinctUntilChanged().collect { (index, offset) ->
+            viewModel.saveDirectoryScroll(pathToRecord, index, offset)
+        }
+    }
     var showFabMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var sheetItem by remember { mutableStateOf<FileItem?>(null) }
@@ -399,7 +483,7 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                             )
                         }
                         TextButton(
-                            onClick = { viewModel.loadDirectory(path) },
+                            onClick = { viewModel.loadDirectory(path, resetScroll = false) },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                         ) {
                             Text(
@@ -437,13 +521,18 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                     }
                     settings.isGridView -> {
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = 112.dp),
                             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(state.files, key = { it.path }) { item ->
+                            items(
+                                items = state.files,
+                                key = { it.path },
+                                contentType = { if (it.isDir) "dir" else "file" }
+                            ) { item ->
                                 FileGridCard(
                                     item = item,
                                     selected = item.path in state.selectedPaths,
@@ -451,7 +540,12 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                                         if (state.isMultiSelectMode) {
                                             viewModel.toggleSelect(item.path)
                                         } else if (item.isDir) {
-                                            viewModel.loadDirectory(item.path)
+                                            viewModel.saveDirectoryScroll(
+                                                state.currentPath,
+                                                gridState.firstVisibleItemIndex,
+                                                gridState.firstVisibleItemScrollOffset
+                                            )
+                                            viewModel.loadDirectory(item.path, resetScroll = true)
                                         } else {
                                             sheetItem = item
                                         }
@@ -463,10 +557,15 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                     }
                     else -> {
                         LazyColumn(
+                            state = listState,
                             contentPadding = PaddingValues(bottom = 88.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(state.files, key = { it.path }) { item ->
+                            items(
+                                items = state.files,
+                                key = { it.path },
+                                contentType = { if (it.isDir) "dir" else "file" }
+                            ) { item ->
                                 FileListRow(
                                     item = item,
                                     selected = item.path in state.selectedPaths,
@@ -474,7 +573,12 @@ fun FilesScreen(viewModel: MainViewModel, christmasActive: Boolean = false) {
                                         if (state.isMultiSelectMode) {
                                             viewModel.toggleSelect(item.path)
                                         } else if (item.isDir) {
-                                            viewModel.loadDirectory(item.path)
+                                            viewModel.saveDirectoryScroll(
+                                                state.currentPath,
+                                                listState.firstVisibleItemIndex,
+                                                listState.firstVisibleItemScrollOffset
+                                            )
+                                            viewModel.loadDirectory(item.path, resetScroll = true)
                                         } else {
                                             sheetItem = item
                                         }
@@ -657,7 +761,16 @@ private fun FileListRow(
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    val thumb = item.thumbs?.bestUrl()
+    val thumb = remember(item.thumbs) { item.thumbs?.bestUrl() }
+    val subtitle = remember(item.isDir, item.size, item.serverMtime) {
+        if (item.isDir) {
+            formatTimestamp(item.serverMtime)
+        } else {
+            "${formatBytes(item.size)} · ${formatTimestamp(item.serverMtime)}"
+        }
+    }
+    val icon = remember(item.isDir, item.serverFilename, item.category) { fileIconFor(item) }
+    val iconTint = remember(item.isDir, item.serverFilename, item.category) { fileTintFor(item) }
     ListItem(
         modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
         headlineContent = {
@@ -668,11 +781,6 @@ private fun FileListRow(
             )
         },
         supportingContent = {
-            val subtitle = if (item.isDir) {
-                formatTimestamp(item.serverMtime)
-            } else {
-                "${formatBytes(item.size)} · ${formatTimestamp(item.serverMtime)}"
-            }
             Text(text = subtitle, style = MaterialTheme.typography.bodySmall)
         },
         leadingContent = {
@@ -688,9 +796,9 @@ private fun FileListRow(
                     )
                 } else {
                     Icon(
-                        imageVector = fileIconFor(item),
+                        imageVector = icon,
                         contentDescription = null,
-                        tint = fileTintFor(item),
+                        tint = iconTint,
                         modifier = Modifier.size(32.dp)
                     )
                 }
@@ -722,7 +830,10 @@ private fun FileGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val thumb = item.thumbs?.bestUrl()
+    val thumb = remember(item.thumbs) { item.thumbs?.bestUrl() }
+    val icon = remember(item.isDir, item.serverFilename, item.category) { fileIconFor(item) }
+    val iconTint = remember(item.isDir, item.serverFilename, item.category) { fileTintFor(item) }
+    val sizeLabel = remember(item.isDir, item.size) { if (item.isDir) null else formatBytes(item.size) }
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
@@ -756,9 +867,9 @@ private fun FileGridCard(
                     )
                 } else {
                     Icon(
-                        imageVector = fileIconFor(item),
+                        imageVector = icon,
                         contentDescription = null,
-                        tint = fileTintFor(item),
+                        tint = iconTint,
                         modifier = Modifier.size(44.dp)
                     )
                 }
@@ -770,9 +881,9 @@ private fun FileGridCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!item.isDir) {
+            if (sizeLabel != null) {
                 Text(
-                    text = formatBytes(item.size),
+                    text = sizeLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

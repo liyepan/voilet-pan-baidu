@@ -1,16 +1,12 @@
 package com.linuxacme.voiletpan.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -32,12 +28,15 @@ private data class Snowflake(
     val alpha: Float
 )
 
+private const val CYCLE_DURATION_NANOS = 18_000_000_000f
+
 @Composable
 fun SnowfallOverlay(
     darkTheme: Boolean,
+    paused: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val flakes = remember {
+    val flakes = remember(darkTheme) {
         val rng = Random(20261225)
         List(22) {
             Snowflake(
@@ -53,21 +52,29 @@ fun SnowfallOverlay(
         }
     }
 
-    val transition = rememberInfiniteTransition(label = "christmas_snowfall")
-    val tick by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 18000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "snow_tick"
-    )
+    // Stored in a state read ONLY inside Canvas draw lambda (zero recompositions per frame).
+    val tickState = remember { mutableFloatStateOf(0f) }
+
+    // Pause frame callbacks while the user is actively scrolling so VRR/ARR stays at max refresh rate.
+    LaunchedEffect(paused) {
+        if (paused) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val delta = (frameNanos - lastFrameNanos).coerceIn(0L, 100_000_000L)
+                    tickState.floatValue = (tickState.floatValue + delta / CYCLE_DURATION_NANOS) % 1f
+                }
+                lastFrameNanos = frameNanos
+            }
+        }
+    }
 
     // Soft silver-gold crystalline tint on light warm ivory; crisp white on dark winter pine
     val flakeTint = if (darkTheme) Color(0xFFFFFFFF) else Color(0xFFCBB6A8)
 
     Canvas(modifier = modifier.fillMaxSize()) {
+        val tick = tickState.floatValue
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
